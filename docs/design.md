@@ -144,7 +144,7 @@ One versioned document describes a whole deployment, one node or a pair, and the
 | `ports` | Per node: port role → NIC (MAC or PCI path) or bond (members, mode, LACP options); MTU; offload overrides | Yes |
 | `networks` | Name → port role, VLAN, role (`wan`, `management`, `sync`, service), addresses, `vip`, `extra_vips`, `vrid`, MTU, WAN DHCP client | Addresses per node |
 | `zones` | Name → member networks; `self` is built in | No |
-| `objects` | Named address and port sets; dynamic sets filled by networkd | No |
+| `objects` | Named address and port sets; dynamic sets filled by networkd; sets filled with what a list of names resolves to | No |
 | `policy` | `"from->to"` → default action, NAT mode, `rules` (named, ordered) | No |
 | `forwards` | Named inbound port forwards (DNAT) | No |
 | `raw` | Named raw nft statements with a hook point and order | No |
@@ -563,7 +563,7 @@ The coordinator renders the nftables ruleset from the document: a zone-based pol
 
 - **Zones** are named groups of networks, plus a built-in `self` zone for traffic to and from the firewall.
 - **Policies** are per zone pair (`users->wan`): a default action (accept, drop, reject) and named, ordered rules (protocol, ports, source and destination objects, log, rate limit).
-- **Objects** are named address and port sets rendered as nft named sets, of type `ipv4`, `ipv6` or `port`. Sets that networkd fills via `NFTSet=` (the WAN address, for example) appear as dynamic objects, so rules never hold literal addresses that DHCP can change. An `ipv6` object can also name hosts by their suffix in a network's prefix (`suffixes`), so a rule follows a delegated prefix the ISP renumbers.
+- **Objects** are named address and port sets rendered as nft named sets, of type `ipv4`, `ipv6` or `port`. Sets that networkd fills via `NFTSet=` (the WAN address, for example) appear as dynamic objects, so rules never hold literal addresses that DHCP can change. An `ipv6` object can also name hosts by their suffix in a network's prefix (`suffixes`), so a rule follows a delegated prefix the ISP renumbers. An `ipv4` or `ipv6` object can instead follow [host names](operations.md#objects-that-follow-host-names) (`resolved`). Each node fills the set from its own A or AAAA lookups.
 - **Both families:** a policy applies to IPv4 and IPv6 alike. A rule applies to the families its addresses and protocol allow (see [IPv6](#ipv6)).
 - **NAT** attaches to zone pairs (masquerade or SNAT outbound); **forwards** define inbound DNAT. A forward's `hairpin` zones may also use it by its outside address (NAT reflection); clients on the server's own network are then source-NATed to the firewall's address there, so replies return through it.
 

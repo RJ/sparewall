@@ -1772,6 +1772,18 @@
             },
             "type": "array"
           },
+          "resolved": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Document.Resolved"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Fill this set from DNS instead of static elements or a network.\nIPv4 objects use A records, IPv6 objects use AAAA records.",
+            "x-since": 12
+          },
           "suffixes": {
             "additionalProperties": {
               "items": {
@@ -2122,6 +2134,30 @@
         "required": [
           "mac",
           "address"
+        ],
+        "type": "object"
+      },
+      "Document.Resolved": {
+        "additionalProperties": false,
+        "description": "Host names resolved periodically by each node.",
+        "properties": {
+          "names": {
+            "description": "Exact host names, such as `cdn.example.org`. Wildcards are not supported.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "refresh": {
+            "description": "How often to look up the names (default `1h`, minimum `5m`).\nAddresses do not expire between refreshes.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "names"
         ],
         "type": "object"
       },

@@ -266,9 +266,14 @@ Where the implementation departs from, or settles open questions in,
 - **Forwarding is set with sysctl** (`net.ipv4.conf.all.forwarding`), not
   `IPv4Forwarding=` in networkd.conf, so bootstrap mode can turn it off.
 - **nft reloads** use a prelude computed from the live table that flushes
-  and deletes coordinator-owned chains and sets, except sets networkd
-  fills, in the same transaction as the new table body. A test against the
-  kernel shows networkd's elements survive a reload (a "to prove" item).
+  and deletes coordinator-owned chains and sets, except compatible
+  preserved sets, in the same transaction as the new table body.
+- **Resolved objects** use the same preserved interval sets as blocklists.
+  The renderer declares an empty set; each node replaces its contents
+  with `flush set` and `add element` in one transaction. DNS runs outside
+  the coordinator lock. Before loading, check the active generation under
+  that lock: an apply may have reused the name for a static set.
+  The drift check ignores the elements, not the set declaration.
 - **Config checks that need runtime state** run against a variant: Kea's
   test listens on all interfaces and keepalived's runs in a private netns
   with dummy links of the same names, because both reject interfaces that

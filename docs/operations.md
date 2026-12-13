@@ -80,6 +80,7 @@ back to one of them keeps its configuration.
 | 9 | `devices` | 0.10.0 |
 | 10 | `timezone`, `schedules`; `cake`'s `upload`, `download`, `overhead`, `fairness` and `diffserv`; a rule's `schedule` and `priority`; a device's `cap` and a network's `device_cap` | 0.11.0 |
 | 11 | `cluster.sync_post_quantum` | 0.12.0 |
+| 12 | `objects.<name>.resolved` | the next release |
 
 In a pair, a change, rollback included, that needs a newer revision than
 the peer reads is refused until the peer is upgraded: each node reports
@@ -820,6 +821,30 @@ policy:
 - **The log:** sparewalld logs each start and end (`sparewall logs -u sparewalld -g schedule`).
 - **How:** sparewalld opens and shuts each scheduled rule's place in the ruleset at each start and end, in one small transaction, and right after every apply. Nothing else in the ruleset changes. nftables' own time matches aren't used: in the kernel they compare the hour in UTC and the weekday in a fixed offset, so they'd be wrong around midnight and after every clock change.
 
+## Objects that follow host names
+
+Use `resolved` instead of `elements`, `suffixes` or `dynamic` to match
+addresses that change. List exact host names, not wildcards:
+
+```yaml
+objects:
+  updates:
+    type: ipv4
+    resolved:
+      names: [updates.example.org, cdn.example.org]
+      refresh: 20m
+policy:
+  users->wan:
+    action: drop
+    rules:
+      updates: { order: 100, proto: tcp, dport: 443, dst: "@updates", action: accept }
+```
+
+- **Address family:** `ipv4` asks for A records and `ipv6` for AAAA. To match both, define a second object with `type: ipv6` and use `dst: ["@updates", "@updates6"]`.
+- **Scope:** rules match IP addresses, not host names. Other services on the same address match too. A client may get a different address, even from the same resolver. Each node asks its local Unbound when enabled, otherwise its system resolver. A pair's answers can differ.
+- **Refresh:** each node looks up the names every `refresh` (default `1h`, minimum `5m`). DNS TTLs do not expire entries in the firewall. A failed or empty lookup keeps that host's last addresses and retries after 15 minutes or `refresh`, whichever is shorter. Other hosts still update. The node restores cached answers on restart. Until the first successful lookup, a host contributes no addresses, so a rule for it may not match.
+- **Health:** `resolved` reports failed lookups and loads, and sets cut to the limit of 4096 addresses per object.
+
 ## IP blocklists
 
 The firewall can drop traffic from, or to, the addresses on published blocklists, before any policy sees it:
@@ -1186,7 +1211,7 @@ running system, each repeated on every health request:
 | --- | --- | --- |
 | `generation` | A configuration is applied: degraded in bootstrap mode, failed when the active generation cannot be read ([above](#a-generation-the-node-cannot-read)) | |
 | `applied` | The last activation of the desired generation succeeded, and the live firewall still matches it | Anything the other checks do not |
-| `nft` | The live `inet sparewall` table matches, rule for rule, what was loaded for the generation: chains with their hooks and policies, every rule, static set elements. What traffic changes (counters, quota use, `last` timestamps, element timeouts), handles, and the sets networkd fills at runtime are excluded. If the table cannot be read back right after a load, the node fails this check until the next reload | Tables other software owns |
+| `nft` | The live `inet sparewall` table matches, rule for rule, what was loaded for the generation: chains with their hooks and policies, every rule, static set elements. What traffic changes (counters, quota use, `last` timestamps, element timeouts), handles, and the sets filled at runtime (networkd's, and `objects.<name>.resolved`) are excluded. If the table cannot be read back right after a load, the node fails this check until the next reload | Tables other software owns |
 | `links` | Every interface that carries traffic exists and is up (failed otherwise, so VRRP moves the gateway addresses). A trunk shared by the sync VLAN and service networks counts as carrying traffic | Addresses, routes or bond membership on them |
 | `replication` | Every replication-only interface (the sync network, and a port carrying nothing else) exists and is up. Losing one is **degraded**, never failed: traffic still flows, so the gateway addresses stay where they are while the pair stops replicating | |
 | `services` | Every provider unit the generation needs (Kea, Unbound, keepalived, conntrackd, ulogd, journal-upload or rsyslog, Prometheus, Rosenpass) is active in systemd. A management service down (the web UI, Prometheus, Rosenpass) is degraded, not failed | That a daemon still runs the files installed for it; those passed the daemon's own config test before they were installed |
@@ -1197,6 +1222,7 @@ running system, each repeated on every health request:
 | `dns-filters` | Each list a DNS filter names has been fetched within three times its `refresh`, once a fetch has been tried, and no view holds more than a million names. Degraded, never failed: DNS still answers, with the last copy of a list or without it | That a list holds what its publisher means it to |
 | `ntp-nts` | With `ntp.nts`, at least one server is sending authenticated time: its last response authenticated, and it has sent valid ones (`chronyc ntpdata`). Asked every 5 minutes and after each change. Degraded, never failed | That the server's time is right |
 | `blocklists` | With `blocklists`, each list has been fetched within three times its `refresh` (once a fetch has been tried), and none was cut at the limit of 250,000 entries. Degraded, never failed: the last copy, or none, still applies | That a list holds what its publisher means |
+| `resolved` | Each configured name returned addresses of the requested family, none were cut at 4096 per object and the set loaded. Degraded, never failed | That clients received the same addresses |
 | `devices` | With `devices`, no device's set is full: one is, at 16 learned IPv4 or 64 IPv6 addresses, and the device's rules miss what it sends from beyond them. Checked each minute. A set that can't be read is noted, not degraded. Degraded, never failed | That a device's MAC is still its own (a phone's random MAC can change: the Devices page shows it) |
 | `dhcp` | On a pair with DHCP HA, Kea's HA state is hot-standby. Degraded while this node serves the whole pool (its peer gone on every network), after Kea's HA terminated (the nodes' clocks too far apart), or while Kea has waited or synced for five minutes | That clients get leases: probe from a client network |
 | `dns-tls` | With `dns.tls_forwarders`, at least one forwarder address answers a query over TLS, its certificate verified against its name, as the resolver asks it; each that doesn't is named, with why. Asked every 5 minutes and after each change. Degraded, never failed | That the forwarder's answers are right |

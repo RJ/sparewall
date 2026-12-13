@@ -23,7 +23,9 @@ rootpw --lock
 zerombr
 %include /tmp/sparewall-disk.ks
 clearpart --all --initlabel --disklabel=gpt
-autopart --noswap --type=plain --fstype=xfs
+# On large disks a GPT home partition triggers home.mount in addition to
+# var-home.mount. /home is a symlink on bootc, so the second mount fails.
+autopart --nohome --noswap --type=plain --fstype=xfs
 reboot --eject
 
 %pre --erroronfail

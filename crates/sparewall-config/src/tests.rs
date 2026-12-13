@@ -1171,6 +1171,128 @@ fn vpn_clients() {
 }
 
 #[test]
+fn vpn_client_destinations() {
+    const KEY: &str = "HIgo9xNzJMWLKASShiTqIybxZ0U3wGLiUeJ1PKf8ykw=";
+    let client = |route: serde_json::Value| {
+        edit(
+            PAIR,
+            json!({
+                "vpn_clients": {
+                    "egress": {
+                        "private_key": "secret:provider-key",
+                        "addresses": ["10.64.12.34/32"],
+                        "zone": "egress",
+                        "peer": {"public_key": KEY, "endpoint": "nl1.provider.example:51820",
+                                 "preshared_key": "secret:provider-psk"},
+                        "dns": ["10.64.0.1"],
+                        "route": route,
+                    }
+                },
+                "zones": {"egress": {}},
+            }),
+        )
+    };
+    // Naming destinations is a document of revision 13, and asks for
+    // nothing else: no warning, since the kill switch holds them.
+    let d =
+        client(json!({"networks": ["users"], "destinations": ["203.0.113.0/24", "@admin_nets"]}));
+    assert_valid(&d);
+    assert!(warnings(&d).is_empty(), "{:?}", warnings(&d));
+    assert_eq!(
+        crate::schema::revision(&serde_json::to_value(&d).unwrap()),
+        13
+    );
+    // One destination, a range, and an @object are all the same match a
+    // forward's destination is, so they are all legal here.
+    for one in [
+        json!("203.0.113.7"),
+        json!("203.0.113.10-203.0.113.20"),
+        json!("@admin_nets"),
+    ] {
+        assert_valid(&client(json!({"networks": ["users"], "destinations": one})));
+    }
+    // The tunnel carries IPv4, so an IPv6 destination could never take it,
+    // said in the tunnel's words rather than a forward's.
+    for (v, msg) in [
+        (
+            json!("2001:db8::/32"),
+            "vpn_clients.egress.route.destinations: IPv4 only: the tunnel carries IPv4",
+        ),
+        (
+            json!(["203.0.113.7", "2001:db8::/32"]),
+            "route.destinations: IPv4 only",
+        ),
+    ] {
+        let d = client(json!({"networks": ["users"], "destinations": v}));
+        assert!(
+            has_error(&d, msg),
+            "{v}: {:?}",
+            validate::errors(&validate::validate(&d))
+        );
+    }
+    // And the match is a match: an object that does not exist is named as
+    // it is anywhere else, and so is an empty list.
+    let d = client(json!({"networks": ["users"], "destinations": "@nowhere"}));
+    assert!(has_error(
+        &d,
+        "route.destinations: no object or device named"
+    ));
+    let d = client(json!({"networks": ["users"], "destinations": []}));
+    assert!(has_error(&d, "route.destinations: empty list"));
+    // Without the kill switch nothing holds the marked traffic to the
+    // tunnel, so the warning is the destinations', not the blanket one
+    // about every routed connection: the rest of the networks' traffic is
+    // meant to use the WAN.
+    let d = client(json!({
+        "networks": ["users"],
+        "destinations": ["203.0.113.7"],
+        "kill_switch": false,
+    }));
+    assert_valid(&d);
+    let w = warnings(&d);
+    assert!(
+        w.iter()
+            .any(|w| w.starts_with("vpn_clients.egress.route.destinations")
+                && w.contains("without the provider's source address")),
+        "{w:?}"
+    );
+    assert!(
+        !w.iter()
+            .any(|w| w.starts_with("vpn_clients.egress.route.kill_switch")),
+        "the blanket warning is not the one that fits: {w:?}"
+    );
+    // A routed network with IPv6 leaves it by the WAN, with the traffic
+    // the destinations do not name, rather than being dropped by a kill
+    // switch that now only holds the marked traffic.
+    let d = edit(
+        PAIR,
+        json!({
+            "networks": {"users": {"ipv6": {"mode": "delegated", "subnet_id": 1}}},
+            "vpn_clients": {"egress": {
+                "private_key": "secret:provider-key",
+                "addresses": ["10.64.12.34/32"],
+                "zone": "egress",
+                "peer": {"public_key": KEY, "endpoint": "nl1.provider.example:51820",
+                         "preshared_key": "secret:provider-psk"},
+                "dns": ["10.64.0.1"],
+                "route": {"networks": ["users"], "destinations": ["203.0.113.7"]},
+            }},
+            "zones": {"egress": {}},
+        }),
+    );
+    let w = warnings(&d);
+    assert!(
+        w.iter()
+            .any(|w| w.contains("IPv6 bypasses the tunnel even with the kill switch enabled")),
+        "{w:?}"
+    );
+    assert!(
+        !w.iter().any(|w| w.contains("the kill switch drops it")),
+        "the kill switch no longer drops the network's IPv6: {w:?}"
+    );
+}
+
+#[test]
 fn vpn_extra_ports_must_be_free() {
     let ports =
         |v: serde_json::Value| edit(PAIR, json!({"vpn": {"roadwarrior": {"extra_ports": v}}}));

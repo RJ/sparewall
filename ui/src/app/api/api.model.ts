@@ -829,6 +829,13 @@ export interface Schemas {
     "public_key": string;
   };
   "Document.VpnClientRoute": {
+    /** The destinations that leave through the tunnel: IPv4 addresses,
+     * prefixes, ranges and `@objects` (a device is its IPv4 addresses).
+     * Without it, every destination does; with it, these do and
+     * everything else keeps the WAN. The connection's path is decided
+     * with its first packet, so a destination leaving the list later
+     * takes nothing already open with it. */
+    "destinations"?: Schemas["Document.Match"] | null;
     /** While the tunnel is down, drop these networks' traffic to the WAN
      * rather than let it leave there (default true). */
     "kill_switch"?: boolean;

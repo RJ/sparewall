@@ -1442,6 +1442,13 @@ impl Validator<'_> {
     /// An IPv4-only address match: a forward's. A device (#365) is its
     /// IPv4 addresses here.
     fn check_addr_match(&mut self, p: &str, m: &Match) {
+        self.check_addr_match_v4(p, m, "IPv4 only: forwards and NAT are IPv4's");
+    }
+
+    /// An address match whose IPv6 has no path, said in the words of the
+    /// field that asks for it: a device (#365) is its IPv4 addresses here,
+    /// so a device is legal whatever the reason is.
+    fn check_addr_match_v4(&mut self, p: &str, m: &Match, why: &str) {
         let is_device = |i: &MatchItem| {
             matches!(i, MatchItem::Text(s)
                 if s.strip_prefix('@').is_some_and(|d| self.doc.devices.contains_key(d)))
@@ -1459,7 +1466,7 @@ impl Validator<'_> {
         };
         let f = self.check_addr_match_any(p, &rest);
         if f.v6 {
-            self.err(p, "IPv4 only: forwards and NAT are IPv4's");
+            self.err(p, why);
         }
     }
 
@@ -3383,19 +3390,43 @@ impl Validator<'_> {
                         // The tunnel is IPv4: the network's IPv6 cannot
                         // take it.
                         if net.ipv6.is_some() {
-                            self.warn(
-                                np,
-                                if c.route.kill_switch {
-                                    format!("{n:?} has IPv6, which the tunnel does not carry: the kill switch drops it, so its hosts have no IPv6 beyond the node")
-                                } else {
-                                    format!("{n:?} has IPv6, which the tunnel does not carry: it leaves through the WAN, around the tunnel")
-                                },
-                            );
+                            let text = if c.route.destinations.is_some() {
+                                // Only the destinations are the tunnel's,
+                                // and the hold covers them: the network's
+                                // IPv6 goes by the WAN either way.
+                                format!(
+                                    "{n:?} has IPv6: IPv6 bypasses the tunnel even with the kill switch enabled"
+                                )
+                            } else if c.route.kill_switch {
+                                format!(
+                                    "{n:?} has IPv6, which the tunnel does not carry: the kill switch drops it, so its hosts have no IPv6 beyond the node"
+                                )
+                            } else {
+                                format!(
+                                    "{n:?} has IPv6, which the tunnel does not carry: it leaves through the WAN, around the tunnel"
+                                )
+                            };
+                            self.warn(np, text);
                         }
                     }
                 }
             }
-            if !c.route.kill_switch {
+            if let Some(m) = &c.route.destinations {
+                // The tunnel is IPv4 and so is the mark that selects the
+                // destinations: an IPv6 destination could never take it.
+                self.check_addr_match_v4(
+                    &format!("{p}.route.destinations"),
+                    m,
+                    "IPv4 only: the tunnel carries IPv4",
+                );
+            }
+            if c.route.destinations.is_some() && !c.route.kill_switch {
+                self.warn(
+                    format!("{p}.route.destinations"),
+                    "if the tunnel fails, selected traffic may use the WAN without the provider's source address",
+                );
+            }
+            if !c.route.kill_switch && c.route.destinations.is_none() {
                 self.warn(
                     format!("{p}.route.kill_switch"),
                     "while the tunnel is down, the routed networks' traffic may leave through the WAN",

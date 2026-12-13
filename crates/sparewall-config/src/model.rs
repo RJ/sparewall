@@ -21,7 +21,7 @@ use serde_json::Value;
 /// (#168). A value that earlier releases reject as not built yet says so
 /// too, with `x-since-values` (`{"syslog": 4}`) on its field, and a
 /// combination of fields does in [`crate::schema::revision`] itself.
-pub const SCHEMA_VERSION: u32 = 12;
+pub const SCHEMA_VERSION: u32 = 13;
 
 /// A whole deployment: one node or an HA pair.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -1392,6 +1392,15 @@ pub struct VpnClientRoute {
     /// rather than let it leave there (default true).
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub kill_switch: bool,
+    /// The destinations that leave through the tunnel: IPv4 addresses,
+    /// prefixes, ranges and `@objects` (a device is its IPv4 addresses).
+    /// Without it, every destination does; with it, these do and
+    /// everything else keeps the WAN. The connection's path is decided
+    /// with its first packet, so a destination leaving the list later
+    /// takes nothing already open with it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("x-since" = 13))]
+    pub destinations: Option<Match>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]

@@ -2583,6 +2583,18 @@
       "Document.VpnClientRoute": {
         "additionalProperties": false,
         "properties": {
+          "destinations": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Document.Match"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The destinations that leave through the tunnel: IPv4 addresses,\nprefixes, ranges and `@objects` (a device is its IPv4 addresses).\nWithout it, every destination does; with it, these do and\neverything else keeps the WAN. The connection's path is decided\nwith its first packet, so a destination leaving the list later\ntakes nothing already open with it.",
+            "x-since": 13
+          },
           "kill_switch": {
             "description": "While the tunnel is down, drop these networks' traffic to the WAN\nrather than let it leave there (default true).",
             "type": "boolean"

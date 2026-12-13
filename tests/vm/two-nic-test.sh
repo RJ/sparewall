@@ -397,6 +397,46 @@ at fw1 'sudo nft list chain inet sparewall forward' | grep 'vpn-client-egress:ki
 at fw1 'sudo networkctl reload'
 wait_for 60 "the LAN through the provider again" via_provider
 wait_for 120 "fw1 healthy with the client" healthy fw1
+
+log "a WireGuard client with destinations: only what they name leaves there (#149)"
+# The existing wildcard listener answers on both outside addresses.
+ns tisp ip addr add 198.18.0.2/32 dev lo
+jq -n '{objects: {chosen: {type: "ipv4", elements: ["198.18.0.1"]}},
+        vpn_clients: {egress: {route: {destinations: ["@chosen"]}}}}' | at fw1 'cat > /tmp/dst.json'
+at fw1 'sudo sparewall merge -f /tmp/dst.json --confirm 0' >/dev/null
+at fw1 'sudo nft list chain inet sparewall vpn_client_mark' | grep 'vpn-client-egress:mark' | grep -q '@chosen' \
+    || fail "the destinations did not render a marking rule: $(at fw1 'sudo nft list chain inet sparewall vpn_client_mark')"
+# ip rule puts the interface between the mark and the table, so the two
+# are matched apart: fwmark 0x1/0x1 iif lan0 lookup 5360.
+at fw1 'ip rule show' | grep -Eq 'from all fwmark 0x1/0x1.*lookup 5360' \
+    || fail "no rule sends the marked traffic to the client's table: $(at fw1 'ip rule show')"
+# One destination, and everything else: the same listener host, opposite
+# paths, decided only by the object.
+via_wan() { [ "$(ns tclient python3 "$HERE/echo.py" ask 198.18.0.2 7002)" = 203.0.113.2 ]; }
+wait_for 45 "the destination out through the provider" via_provider
+wait_for 45 "what the destinations do not name out by the WAN" via_wan
+# With the tunnel gone, the destinations' traffic is held from every other
+# way out, while the rest of the LAN's traffic keeps using the WAN: the
+# kill switch now holds what matched, not the whole network.
+at fw1 'sudo ip link del egress'
+sleep 2
+if seen=$(ns tclient python3 "$HERE/echo.py" ask 198.18.0.1 7002 2>/dev/null); then
+    fail "with the tunnel gone the LAN reached the destination as $seen"
+fi
+at fw1 'sudo nft list chain inet sparewall forward' | grep 'vpn-client-egress:hold' | grep -qv 'packets 0 ' \
+    || fail "the hold did not drop the marked traffic: $(at fw1 'sudo nft list chain inet sparewall forward')"
+via_wan || fail "the destinations took the WAN path with them while the tunnel was down"
+at fw1 'sudo networkctl reload'
+wait_for 60 "the destination through the provider again" via_provider
+via_wan || fail "the WAN path was lost when the tunnel came back"
+wait_for 120 "fw1 healthy with the destinations" healthy fw1
+# Restore the original whole-network route for the remaining tests.
+ns tisp ip addr del 198.18.0.2/32 dev lo
+jq -n '{objects: {chosen: null}, vpn_clients: {egress: {route: {destinations: null}}}}' | at fw1 'cat > /tmp/nodst.json'
+at fw1 'sudo sparewall merge -f /tmp/nodst.json --confirm 0' >/dev/null
+at fw1 'sudo networkctl reload'
+wait_for 60 "the LAN through the provider again" via_provider
+wait_for 120 "fw1 healthy with the client" healthy fw1
 ns tprov wg set wg0 peer "$(cat egress.pub)" remove
 ns tprov wg set wg0 peer "$(cat egress.pub)" allowed-ips 10.64.0.2/32
 

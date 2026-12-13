@@ -48,6 +48,9 @@ pub const VPN_TABLE: u32 = 5357;
 /// route first, then the client's).
 pub const VPN_CLIENT_TABLE: u32 = 5360;
 pub const VPN_CLIENT_RULE_PRIORITY: u32 = 2000;
+/// The low bit selects a VPN client's table. Each incoming interface
+/// belongs to at most one client. Schedules and DSCP use higher bits.
+pub const DEST_MARK: u32 = 0x01;
 /// Interface names the coordinator reserves.
 pub const RESERVED_IFACES: &[&str] = &["lo", SYNC_TUNNEL_IFACE, LEASE_IFACE];
 /// The name prefix of the macvlans that carry a pair's inside networks'

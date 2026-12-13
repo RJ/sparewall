@@ -11,7 +11,7 @@ use std::fmt::Write;
 
 use sparewall_config::identity::Identity;
 use sparewall_config::model::*;
-use sparewall_config::topology::{SELF_ZONE, SYNC_TUNNEL_IFACE, SYNC_TUNNEL_PORT};
+use sparewall_config::topology::{DEST_MARK, SELF_ZONE, SYNC_TUNNEL_IFACE, SYNC_TUNNEL_PORT};
 
 use crate::{Error, Rendered, Subsystem};
 
@@ -1047,6 +1047,16 @@ pub(crate) fn render(doc: &Document, node: &str, out: &mut Rendered) -> Result<(
             format!("type filter hook prerouting priority mangle; policy accept;\n{blocklists}"),
         );
     }
+    // A VPN client's destinations (#149): which connections leave through
+    // its tunnel, decided before routing, and that decision carried onto
+    // the packets for the routing rule to read.
+    let marking = vpn_client_mark(doc);
+    if !marking.is_empty() {
+        sc.chain(
+            "vpn_client_mark",
+            format!("type filter hook prerouting priority mangle; policy accept;\n{marking}"),
+        );
+    }
     device_chains(doc, &mut sc);
     if pair {
         sc.chain(
@@ -1388,14 +1398,32 @@ pub(crate) fn render(doc: &Document, node: &str, out: &mut Rendered) -> Result<(
     }
     wan_ifs.sort();
     wan_ifs.dedup();
-    for (name, c) in doc.vpn_clients.iter().filter(|(_, c)| c.route.kill_switch) {
+    for (name, c) in &doc.vpn_clients {
         let from: Vec<String> = c
             .route
             .networks
             .iter()
             .filter_map(|n| doc.network_iface(n).map(str::to_string))
             .collect();
-        if from.is_empty() || wan_ifs.is_empty() {
+        if from.is_empty() {
+            continue;
+        }
+        // With destinations the WAN is the normal path for unmarked
+        // traffic. Hold marked traffic even if another route takes over.
+        if c.route.destinations.is_some() {
+            if c.route.kill_switch {
+                writeln!(
+                    fwd,
+                    "iifname {} meta mark and {DEST_MARK:#x} == {DEST_MARK:#x} oifname != {} counter drop comment {}",
+                    ifset(&from),
+                    q(name),
+                    q(&format!("vpn-client-{name}:hold"))
+                )
+                .unwrap();
+            }
+            continue;
+        }
+        if !c.route.kill_switch || wan_ifs.is_empty() {
             continue;
         }
         writeln!(
@@ -1971,6 +1999,50 @@ fn blocklist_exempt(doc: &Document) -> (Vec<String>, Vec<String>) {
         }
     }
     (v4.into_iter().collect(), v6.into_iter().collect())
+}
+
+/// Decide once, before routing. Retransmissions and one-way UDP traffic
+/// can stay `new` after conntrack confirms the first packet. Rechecking
+/// them against a refreshed set could change a flow's source address.
+fn vpn_client_mark(doc: &Document) -> String {
+    let mut out = String::new();
+    for (name, c) in &doc.vpn_clients {
+        let Some(d) = &c.route.destinations else {
+            continue;
+        };
+        let ifs: Vec<String> = c
+            .route
+            .networks
+            .iter()
+            .filter_map(|n| doc.network_iface(n).map(str::to_string))
+            .collect();
+        if ifs.is_empty() {
+            continue;
+        }
+        // Keep DNS separate: a provider resolver may already fall inside
+        // a destination prefix, which would overlap in an anonymous set.
+        let groups = addr_groups(doc.split_families(d).0);
+        let dns = addr_groups(c.dns.iter().map(ToString::to_string).collect());
+        for group in groups.into_iter().chain(dns) {
+            writeln!(
+                out,
+                "iifname {} ct state new ct status & confirmed == 0 ip daddr {group} counter ct mark set ct mark or {DEST_MARK:#x} comment {}",
+                ifset(&ifs),
+                q(&format!("vpn-client-{name}:mark"))
+            )
+            .unwrap();
+        }
+        // Carry only our bit to the packet mark on the way out, never
+        // on replies arriving from the tunnel.
+        writeln!(
+            out,
+            "iifname {} ct mark and {DEST_MARK:#x} != 0 meta mark set meta mark or {DEST_MARK:#x} comment {}",
+            ifset(&ifs),
+            q(&format!("vpn-client-{name}:carry"))
+        )
+        .unwrap();
+    }
+    out
 }
 
 /// The `blocklists` chain (#379), its own prerouting hook at mangle

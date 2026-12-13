@@ -623,6 +623,13 @@ Where the implementation departs from, or settles open questions in,
   address, and conntrackd's entries carry the translation to the tunnel
   address, so a connection survives a failover when the service keeps
   its own translation.
+- **Selective VPN egress** adds `FirewallMark=0x1/0x1` to the second
+  rule. Prerouting sets bit 0 of the conntrack mark on unconfirmed new
+  connections to a selected address or a provider DNS server. `new`
+  alone would also match later packets of an unanswered UDP flow.
+  Packets arriving from the routed network copy that bit into the packet
+  mark without disturbing other bits. The kill switch drops marked
+  traffic leaving by any interface other than the tunnel.
 
 ## Providers
 

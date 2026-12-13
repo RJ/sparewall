@@ -7,7 +7,9 @@
 use ipnet::Ipv4Net;
 use sparewall_config::identity::Identity;
 use sparewall_config::model::*;
-use sparewall_config::topology::{IPV6_GATEWAY, LEASE_IFACE, SYNC_TUNNEL_IFACE, SYNC_TUNNEL_PORT};
+use sparewall_config::topology::{
+    DEST_MARK, IPV6_GATEWAY, LEASE_IFACE, SYNC_TUNNEL_IFACE, SYNC_TUNNEL_PORT,
+};
 use sparewall_config::validate::mac_ok;
 
 use crate::ini::Ini;
@@ -962,9 +964,11 @@ fn remote_access(doc: &Document, name: &str, vpn: &Vpn, out: &mut Rendered) {
 /// reaches, by rules on the interfaces it arrives on. Their traffic to
 /// this node's own networks keeps the main table, which is looked up
 /// first without its default route; the node's own traffic never meets
-/// the rules. In a pair only the master's interface is up (the
-/// coordinator brings it up and down with the role), so the service sees
-/// one client.
+/// the rules. With `route.destinations`, the same rules reach that table
+/// only for the marked traffic, which is that traffic to those
+/// destinations, and the rest keeps the WAN. In a pair only the master's
+/// interface is up (the coordinator brings it up and down with the role),
+/// so the service sees one client.
 fn vpn_client(
     doc: &Document,
     name: &str,
@@ -1011,6 +1015,8 @@ fn vpn_client(
     nn.set("LinkLocalAddressing", "no")
         .set("IPv6AcceptRA", "no");
     let mut priority = sparewall_config::topology::VPN_CLIENT_RULE_PRIORITY;
+    // Only marked connections use the tunnel when destinations are set.
+    let marked = c.route.destinations.is_some();
     for n in &c.route.networks {
         let Some(iface) = doc.network_iface(n) else {
             continue;
@@ -1022,8 +1028,13 @@ fn vpn_client(
             .set("Priority", priority);
         nn.section("RoutingPolicyRule")
             .set("IncomingInterface", iface)
-            .set("Table", table)
-            .set("Priority", priority + 1);
+            .set("Table", table);
+        if marked {
+            // Masked, so a connection's priority and schedule bits, which
+            // a policy rule also puts in the mark, do not hide the choice.
+            nn.set("FirewallMark", format!("{DEST_MARK:#x}/{DEST_MARK:#x}"));
+        }
+        nn.set("Priority", priority + 1);
         priority += 2;
     }
     out.add(

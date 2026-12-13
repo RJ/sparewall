@@ -81,6 +81,7 @@ back to one of them keeps its configuration.
 | 10 | `timezone`, `schedules`; `cake`'s `upload`, `download`, `overhead`, `fairness` and `diffserv`; a rule's `schedule` and `priority`; a device's `cap` and a network's `device_cap` | 0.11.0 |
 | 11 | `cluster.sync_post_quantum` | 0.12.0 |
 | 12 | `objects.<name>.resolved` | the next release |
+| 13 | `vpn_clients.<name>.route.destinations` | the next release |
 
 In a pair, a change, rollback included, that needs a newer revision than
 the peer reads is refused until the peer is upgraded: each node reports
@@ -431,9 +432,9 @@ networks:
   those servers through the policies, as any other host; nothing on the
   node opens for them.
 - **Forwarding** is on once an inside network has IPv6. A network routed
-  through a [VPN client](#vpn-clients-leaving-through-a-provider) gets no
-  IPv6 beyond the node while the client's kill switch is on: the tunnel
-  is IPv4 only. What crosses
+  through a [VPN client](#vpn-clients-leaving-through-a-provider) keeps
+  IPv6 on the WAN with `route.destinations`. Without destinations the
+  kill switch blocks IPv6 to the WAN. What crosses
   between zones is the policies', for IPv6 as for IPv4, without NAT.
 - **Objects:** a dynamic `ipv6` object on an inside network holds its
   /64 (`source: prefix`) or the node's address (`source: address`).
@@ -1075,6 +1076,8 @@ A node can be a WireGuard client of a service it does not run: a VPN
 provider, a cloud host, another organisation's hub. The networks it
 routes then reach everything but this node's own networks through the
 tunnel; the node's own traffic, and every other network's, keep the WAN.
+With `route.destinations`, only the destinations it names take the
+tunnel, along with the client's configured DNS servers.
 
 ```yaml
 vpn_clients:
@@ -1091,6 +1094,7 @@ vpn_clients:
     route:
       networks: [guests]
       kill_switch: true                  # the default
+      # destinations: ["@updates"]      # optional: select IPv4 destinations
 zones:
   egress: {}
 policy:
@@ -1105,20 +1109,34 @@ sparewall secret set provider-key < provider.key
   with the service as the default route. The routed networks' traffic
   looks up the main table first without its default route, so it still
   reaches this node's other networks and tunnels, then the client's.
+- **Destinations:** `route.destinations` names the addresses, prefixes,
+  ranges and `@objects` that leave through the tunnel, and the rest of
+  these networks' traffic keeps the WAN, tunnel up or down. It is the
+  same IPv4 match as a forward's destination. For example, `@updates`
+  can be a [resolved object](#objects-that-follow-host-names). Changes
+  affect new connections, not connections already tracked. An address
+  missing from the set, including before the first successful lookup,
+  is not selected and can leave through the WAN.
 - **The service sees one address:** what leaves through the tunnel takes
   the tunnel address, whatever the policy's `nat` says.
 - **Kill switch:** the routed networks' traffic to the WAN is dropped,
   so while the tunnel is down it goes nowhere. With `kill_switch: false`
-  it may leave through the WAN instead (validation warns).
+  it may leave through the WAN instead (validation warns). With
+  `destinations`, the switch blocks selected traffic on every interface
+  except the tunnel. It does not block other traffic.
 - **IPv6:** the tunnel carries IPv4 only. A routed network with `ipv6`
   keeps IPv6 to the node and the other inside networks, but with the
   kill switch its IPv6 to the WAN is dropped, so nothing leaves around
-  the tunnel; without it, its IPv6 leaves by the WAN. Validation warns
-  of either.
+  the tunnel; without it, its IPv6 leaves by the WAN. With
+  `destinations`, the kill switch holds only the marked traffic, which
+  is IPv4, so the network's IPv6 leaves by the WAN either way, with the
+  traffic the destinations do not name. Validation warns of each case.
 - **DNS:** DHCP hands the routed networks the client's `dns`, unless a
   network sets its own servers (`dhcp.<network>.options.dns`). The
-  service's resolvers are reached through the tunnel; Unbound on the
-  node is not asked.
+  client routes its configured DNS addresses through the tunnel even
+  with `destinations`. This does not change which resolver the node uses
+  for `resolved` objects. Clients using another resolver may get different
+  addresses and miss the tunnel.
 - **Health:** `tunnels` is degraded when the service has not completed a
   handshake for three minutes, and `vpn` while a referenced key is not
   set. An endpoint named by DNS is resolved again while the tunnel is

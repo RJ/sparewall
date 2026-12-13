@@ -1,0 +1,10 @@
+---
+source: crates/sparewall-render/tests/render.rs
+expression: mark_lines(nft)
+---
+iifname "users" ct state new ct status & confirmed == 0 ip daddr 203.0.113.0/24 counter ct mark set ct mark or 0x1 comment "vpn-client-egress:mark"
+iifname "users" ct state new ct status & confirmed == 0 ip daddr @admin_nets counter ct mark set ct mark or 0x1 comment "vpn-client-egress:mark"
+iifname "users" ct state new ct status & confirmed == 0 ip daddr 10.64.0.1 counter ct mark set ct mark or 0x1 comment "vpn-client-egress:mark"
+iifname "users" ct mark and 0x1 != 0 meta mark set meta mark or 0x1 comment "vpn-client-egress:carry"
+iifname "users" meta mark and 0x1 == 0x1 oifname != "egress" counter drop comment "vpn-client-egress:hold"
+oifname "egress" counter snat ip to 10.64.12.34 comment "vpn-client-egress:source"

@@ -1083,6 +1083,7 @@ fn vpn_client() {
                 route: VpnClientRoute {
                     networks: vec![routed.into()],
                     kill_switch,
+                    destinations: None,
                 },
             },
         );
@@ -1148,6 +1149,168 @@ fn vpn_client() {
     let (r, _) = with("standalone.yaml", true);
     let network = &r.files[&format!("{}/50-sparewall-egress.network", Subsystem::Networkd.dir())];
     assert!(!network.contains("ActivationPolicy"), "{network}");
+}
+
+/// A WireGuard client on the pair's `users` network, whose DNS is the
+/// provider's and whose path is decided by `route`.
+fn egress_client(
+    doc: &mut sparewall_config::Document,
+    route: sparewall_config::model::VpnClientRoute,
+) {
+    use sparewall_config::model::{Cidr, VpnClient, VpnClientPeer, Zone};
+    doc.zones.insert("egress".into(), Zone { networks: vec![] });
+    doc.vpn_clients.insert(
+        "egress".into(),
+        VpnClient {
+            private_key: "secret:provider-key".into(),
+            addresses: vec![Cidr("10.64.12.34/32".parse().unwrap())],
+            zone: "egress".into(),
+            peer: VpnClientPeer {
+                public_key: "HIgo9xNzJMWLKASShiTqIybxZ0U3wGLiUeJ1PKf8ykw=".into(),
+                endpoint: "nl1.provider.example:51820".into(),
+                keepalive: None,
+                preshared_key: None,
+            },
+            dns: vec!["10.64.0.1".parse().unwrap()],
+            route,
+        },
+    );
+}
+
+#[test]
+fn vpn_client_destinations() {
+    use sparewall_config::model::{Match, MatchItem, VpnClientRoute};
+    let with = |destinations: Match, kill_switch: bool| {
+        let mut doc = example("pair.yaml");
+        egress_client(
+            &mut doc,
+            VpnClientRoute {
+                networks: vec!["users".into()],
+                kill_switch,
+                destinations: Some(destinations),
+            },
+        );
+        let errs = validate::errors(&validate(&doc));
+        assert!(errs.is_empty(), "{errs:#?}");
+        let r = render(&doc, "fw1").unwrap();
+        assert_nft_ok(&r);
+        (r, doc)
+    };
+    // A literal and an @object of the document's, so both shapes of an
+    // address match are in the render: an anonymous set cannot hold a
+    // named one (#259), so each is a rule of its own.
+    let (r, doc) = with(
+        Match::List(vec![
+            MatchItem::Text("203.0.113.0/24".into()),
+            MatchItem::Text("@admin_nets".into()),
+        ]),
+        true,
+    );
+    let users = doc.network_iface("users").unwrap();
+    let network = &r.files[&format!("{}/50-sparewall-egress.network", Subsystem::Networkd.dir())];
+    // The main-table rule is unchanged: traffic to this node's own networks
+    // keeps reaching them, destinations or no destinations.
+    assert!(
+        network.contains(&format!(
+            "[RoutingPolicyRule]\nIncomingInterface={users}\nTable=main\nSuppressPrefixLength=0\nPriority=2000\n"
+        )),
+        "{network}"
+    );
+    // And the client's table is reached only by marked traffic, the mask
+    // keeping a connection's priority and schedule bits out of the compare.
+    assert!(
+        network.contains(&format!(
+            "[RoutingPolicyRule]\nIncomingInterface={users}\nTable=5360\nFirewallMark=0x1/0x1\nPriority=2001\n"
+        )),
+        "{network}"
+    );
+    let nft = r
+        .files
+        .iter()
+        .find(|(p, _)| p.ends_with("sparewall.nft"))
+        .unwrap()
+        .1;
+    insta::assert_snapshot!("vpn_client_destinations_mark_chain", mark_lines(nft));
+    // The kill switch holds the marked traffic to the tunnel, and says
+    // nothing about the rest of these networks' traffic, which is meant to
+    // leave by the WAN while the tunnel is down.
+    assert!(
+        nft.contains(&format!(
+            "iifname \"{users}\" meta mark and 0x1 == 0x1 oifname != \"egress\" counter drop comment \"vpn-client-egress:hold\""
+        )),
+        "{nft}"
+    );
+    assert!(!nft.contains("vpn-client-egress:kill-switch"), "{nft}");
+    // The source translation is the tunnel's alone: marked traffic that
+    // could not reach the tunnel is held, never translated out elsewhere.
+    assert!(
+        nft.contains("oifname \"egress\" counter snat ip to 10.64.12.34"),
+        "{nft}"
+    );
+    // The provider DNS address overlaps this prefix. Keep them in
+    // separate matches, and reference resolved sets by name.
+    let mut v = sparewall_config::to_value(&doc);
+    v["objects"]["cdn"] =
+        serde_json::json!({"type":"ipv4", "resolved":{"names":["cdn.example.org"]}});
+    v["vpn_clients"]["egress"]["route"]["destinations"] =
+        serde_json::json!(["10.64.0.0/16", "@cdn"]);
+    let resolved = sparewall_config::from_value(v.clone()).unwrap();
+    assert!(validate::errors(&validate(&resolved)).is_empty());
+    let rendered = render(&resolved, "fw1").unwrap();
+    assert_nft_ok(&rendered);
+    let marks = mark_lines(&rendered.files[&format!("nftables/{}", nft::SCRIPT)]);
+    for target in ["10.64.0.0/16", "10.64.0.1", "@cdn"] {
+        assert!(
+            marks.contains(&format!("ip daddr {target} counter")),
+            "{marks}"
+        );
+    }
+    v["objects"]["cdn"]["type"] = serde_json::json!("ipv6");
+    let six = sparewall_config::from_value(v).unwrap();
+    assert!(
+        validate::errors(&validate(&six))
+            .iter()
+            .any(|e| e.contains("route.destinations: IPv4 only"))
+    );
+    // Without the kill switch nothing holds the marked traffic, which
+    // validation warns of, and the rule is the client's table as before.
+    let (held, _) = with(Match::Text("203.0.113.7".into()), false);
+    let held_nft = held
+        .files
+        .iter()
+        .find(|(p, _)| p.ends_with("sparewall.nft"))
+        .unwrap()
+        .1;
+    assert!(!held_nft.contains("vpn-client-egress:hold"), "{held_nft}");
+    // A client without destinations renders none of this: the blanket
+    // kill switch and the unmarked rule are what they were.
+    let mut doc = example("pair.yaml");
+    egress_client(
+        &mut doc,
+        VpnClientRoute {
+            networks: vec!["users".into()],
+            kill_switch: true,
+            destinations: None,
+        },
+    );
+    let plain = render(&doc, "fw1").unwrap();
+    assert!(
+        !plain.files.values().any(|c| c.contains("vpn_client_mark")),
+        "a client without destinations marks nothing"
+    );
+    let plain_network =
+        &plain.files[&format!("{}/50-sparewall-egress.network", Subsystem::Networkd.dir())];
+    assert!(!plain_network.contains("FirewallMark"), "{plain_network}");
+}
+
+/// The rules that decide a VPN client's paths: the marking chain and the
+/// forward's hold, as one snapshot, so a change to either is reviewed.
+fn mark_lines(nft: &str) -> String {
+    nft.lines()
+        .filter(|l| l.contains("vpn-client-"))
+        .map(|l| l.trim_start().to_string())
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// A two-NIC box whose WAN asks for a prefix by DHCPv6, with a static /64

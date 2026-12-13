@@ -23,6 +23,7 @@ mod isolation_tests;
 mod journal;
 mod kept;
 mod lease;
+mod listeners;
 mod motd;
 mod network;
 mod ntp_nts;
@@ -448,10 +449,20 @@ fn run(args: Args) -> Result<(), String> {
                 let cert = http::self_signed(&args.state.join("tls"), &node)?;
                 let _ = http::FINGERPRINT.set(cert.fingerprint());
                 let tls = Arc::new(http::Tls::new(&cert)?);
-                let l = tokio::net::TcpListener::bind(&args.https)
-                    .await
-                    .map_err(|e| format!("{}: {e}", args.https))?;
-                tracing::info!(addr = %args.https, "serving HTTPS");
+                let l = listeners::Listeners::default();
+                let sockets = l.clone();
+                let endpoint = args.https.clone();
+                let runtime = tokio::runtime::Handle::current();
+                let bind = move |ips: Option<&[std::net::IpAddr]>| {
+                    let _guard = runtime.enter();
+                    sockets.configure(&endpoint, ips)
+                        .map_err(|e| sparewall_core::Error::Apply(format!("HTTPS: {e}")))?;
+                    tracing::info!(%endpoint, ?ips, "serving HTTPS");
+                    Ok(())
+                };
+                if let Err(e) = core.lock().unwrap().attach_https(Box::new(bind)) {
+                    tracing::error!(error = %e, "health endpoints unavailable");
+                }
                 Ok::<_, String>((l, tls))
             };
             match setup.await {

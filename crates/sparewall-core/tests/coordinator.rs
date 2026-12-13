@@ -869,6 +869,53 @@ fn web_runs_while_enabled_and_never_fails_health() {
 }
 
 #[test]
+fn https_binding_follows_activation_and_revert() {
+    use std::sync::{Arc, Mutex};
+    let mut t = setup();
+    t.c.apply(example(), &opts(0, None)).unwrap();
+    let calls = Arc::new(Mutex::new(vec![]));
+    let log = calls.clone();
+    t.c.attach_https(Box::new(move |ips| {
+        log.lock().unwrap().push(ips.map(<[_]>::to_vec));
+        Ok(())
+    }))
+    .unwrap();
+    let patch = json!({"management":{"listen":{"https":["mgmt"]}}});
+    let mut dry = opts(1, None);
+    dry.dry_run = true;
+    assert_eq!(t.c.merge(&patch, &dry).unwrap().changed, ["https"]);
+    assert_eq!(calls.lock().unwrap().len(), 1);
+    t.c.merge(&patch, &opts(1, Some(30))).unwrap();
+    t.c.rollback(Some(1), "admin").unwrap();
+    assert_eq!(
+        *calls.lock().unwrap(),
+        vec![None, Some(vec!["10.0.99.2".parse().unwrap()]), None]
+    );
+}
+
+#[test]
+fn failed_https_bind_undoes_the_generation() {
+    let mut t = setup();
+    t.c.apply(example(), &opts(0, None)).unwrap();
+    t.c.attach_https(Box::new(|ips| {
+        if ips.is_some() {
+            Err(Error::Apply("address busy".into()))
+        } else {
+            Ok(())
+        }
+    }))
+    .unwrap();
+    let err =
+        t.c.merge(
+            &json!({"management":{"listen":{"https":["mgmt"]}}}),
+            &opts(1, None),
+        )
+        .unwrap_err();
+    assert!(err.to_string().contains("address busy"), "{err}");
+    assert_eq!(t.c.active().unwrap(), 1);
+}
+
+#[test]
 fn ssh_password_opt_in_reloads_sshd() {
     use sparewall_render::Subsystem;
     let mut t = setup();

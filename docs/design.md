@@ -140,7 +140,7 @@ One versioned document describes a whole deployment, one node or a pair, and the
 | --- | --- | --- |
 | `schema` | The oldest schema revision that reads the document, set by the coordinator | No |
 | `cluster` | Node names (one or two), VRRP timing, which network carries sync | No |
-| `management` | Which network is management; anti-lockout switch and who it admits (`sources`) | No |
+| `management` | Which network is management; anti-lockout switch and who it admits (`sources`); per-service bind networks (`listen`) | No |
 | `ports` | Per node: port role → NIC (MAC or PCI path) or bond (members, mode, LACP options); MTU; offload overrides | Yes |
 | `networks` | Name → port role, VLAN, role (`wan`, `management`, `sync`, service), addresses, `vip`, `extra_vips`, `vrid`, MTU, WAN DHCP client | Addresses per node |
 | `zones` | Name → member networks; `self` is built in | No |
@@ -906,7 +906,7 @@ Results have three levels: **ok** (HTTP 200), **degraded** (HTTP 200 with the re
 
 ## Security
 
-The coordinator is the single authority: it holds users and tokens, checks every call against a role, stores secrets, and manages certificates. Management services are confined to the management network by systemd, nftables backs that up, and SELinux stays enforcing.
+The coordinator is the single authority: it holds users and tokens, checks every call against a role, stores secrets, and manages certificates. The firewall controls access to management services, the document can also restrict their listening addresses, and SELinux stays enforcing.
 
 ### Authentication
 
@@ -973,8 +973,8 @@ The data plane (networkd, nft, keepalived, conntrackd, WireGuard) stays in the r
 
 | Service | Listens on | Restriction |
 | --- | --- | --- |
-| sshd | All addresses | nft: the anti-lockout rule admits it from the management network only (narrowed by `management.sources`), or a zone's `->self` policy; keys only; no root login over SSH |
-| Coordinator HTTPS (health, metrics, web UI) | All addresses | nft, as sshd; the web UI and API need a login or token |
+| sshd | All by default; `management.listen.ssh` | nft: the anti-lockout rule admits it from the management network only (narrowed by `management.sources`), or a zone's `->self` policy; keys only; no root login over SSH |
+| Coordinator HTTPS (health, metrics, web UI) | All by default; `management.listen.https` | nft, as sshd; the web UI and API need a login or token |
 | DHCP provider | Service networks | Host network; minimal capabilities; nft limits it to DHCP |
 | DNS resolver | Gateway addresses of served networks | Host network; may only query out through the WAN |
 | chrony | Served networks (NTP) | Host network |
@@ -984,7 +984,7 @@ Nothing else listens on the WAN. ICMP is rate-limited and invalid packets are dr
 
 The management network may be a network of its own, in no zone, which no client reaches, or, on two-NIC hardware with no VLANs, the LAN itself (#177): in a zone like any other, served DHCP and DNS, with its zone policy applying to everything but SSH and HTTPS to the node. Those the anti-lockout rule admits first, so `lan->self: drop` cannot lock the admin out; `management.sources` narrows it to the admin's addresses, and without it validation warns that every host on the LAN reaches them. The shared LAN is the default layout; a separate management VLAN is the stronger one, for sites with a VLAN-aware switch.
 
-The design once planned `RestrictNetworkInterfaces=` and `IPAddressAllow=` on sshd and the coordinator as well; they are not rendered, so nftables is the one gate, and the rows above say so.
+The design once planned `RestrictNetworkInterfaces=` and `IPAddressAllow=` on sshd and the coordinator as well; they are not rendered, so nftables controls ingress. `management.listen` optionally limits socket destinations as a second check. The renderer resolves network names to static per-node addresses plus loopback, not VIPs: failover never needs a rebind. SSH reloads its generated drop-in; the coordinator replaces HTTPS listeners at activation, including on rollback, without dropping accepted connections. A single accept loop shares the connection limit and reserved health slots across all addresses.
 
 ### Host hardening
 
@@ -1183,7 +1183,7 @@ The web UI and the HTTP API are milestone 7. Work on them began while milestone 
 
 ### Off until enabled
 
-A node serves no web UI and no HTTP API until the document enables them (`management.web`). Enabling it is an ordinary change, validated, applied, confirmed and recorded in the history, and so is turning it off again. It listens only on the management network, enforced by systemd and nftables like the health and metrics listener, with the `mgmt` certificate from `tls.certificates` or the node's self-signed one. SSH, the console and the anti-lockout rule never depend on it, so a broken UI cannot lock anyone out.
+A node serves no web UI and no HTTP API until the document enables them (`management.web`). Enabling it is an ordinary change, validated, applied, confirmed and recorded in the history, and so is turning it off again. It shares the health and metrics listener and its firewall rules, with the `mgmt` certificate from `tls.certificates` or the node's self-signed one. SSH, the console and the anti-lockout rule never depend on it, so a broken UI cannot lock anyone out.
 
 ### Three pieces
 

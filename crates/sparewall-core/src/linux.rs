@@ -748,6 +748,20 @@ impl Linux {
     }
 }
 
+fn ssh_addresses_ready(output: &str, ips: &[std::net::IpAddr]) -> bool {
+    let Ok(links) = serde_json::from_str::<Vec<Value>>(output) else {
+        return false;
+    };
+    let ready: BTreeSet<std::net::IpAddr> = links
+        .iter()
+        .filter_map(|l| l["addr_info"].as_array())
+        .flatten()
+        .filter(|a| a["tentative"] != true && a["dadfailed"] != true)
+        .filter_map(|a| a["local"].as_str()?.parse().ok())
+        .collect();
+    ips.iter().all(|ip| ready.contains(ip))
+}
+
 impl System for Linux {
     fn nft_check(&mut self, body: &str, preserved: &[String]) -> Result<(), Error> {
         let (pre, _) = prelude(&live_table()?, body, preserved);
@@ -1074,6 +1088,27 @@ impl System for Linux {
                 .collect();
             self.wait_links(&links, std::time::Duration::from_secs(30));
         }
+        // OpenSSH can successfully reload with only its loopback binds if
+        // networkd hasn't assigned the requested addresses yet.
+        if changed.contains(&Subsystem::Ssh)
+            && let Some(ips) = &meta.ssh_addresses
+        {
+            let start = std::time::Instant::now();
+            loop {
+                let output = run("ip", &["-j", "address", "show"], None)?;
+                if ssh_addresses_ready(&output, ips) {
+                    break;
+                }
+                if start.elapsed() >= std::time::Duration::from_secs(15) {
+                    if startup {
+                        tracing::warn!(?ips, "SSH addresses not ready at startup");
+                        break;
+                    }
+                    return Err(Error::Apply(format!("SSH addresses not ready: {ips:?}")));
+                }
+                std::thread::sleep(std::time::Duration::from_millis(250));
+            }
+        }
         let wanted: BTreeSet<&str> = meta.services.values().map(|s| s.unit.as_str()).collect();
         for unit in PROVIDER_UNITS.iter().filter(|u| !wanted.contains(*u)) {
             // Starting, or reloading, counts: stopped only once it is up,
@@ -1344,6 +1379,18 @@ impl Linux {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn ssh_waits_for_all_static_addresses() {
+        let ips = ["192.0.2.2".parse().unwrap(), "2001:db8::2".parse().unwrap()];
+        let output =
+            r#"[{"addr_info":[{"local":"192.0.2.2"},{"local":"2001:db8::2","tentative":true}]}]"#;
+        assert!(!super::ssh_addresses_ready(output, &ips));
+        assert!(super::ssh_addresses_ready(
+            &output.replace("true", "false"),
+            &ips
+        ));
+    }
+
     use super::*;
     use serde_json::json;
 

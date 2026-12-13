@@ -192,7 +192,7 @@ pub fn suffix_ok(s: &str) -> bool {
 
 /// An address an IPv6 prefix or host may use: not unspecified, loopback,
 /// link-local or multicast.
-fn ipv6_routable(a: Ipv6Addr) -> bool {
+pub(crate) fn ipv6_routable(a: Ipv6Addr) -> bool {
     !(a.is_unspecified() || a.is_loopback() || a.is_multicast() || a.is_unicast_link_local())
 }
 
@@ -1167,6 +1167,45 @@ impl Validator<'_> {
         if count > 1 {
             self.err("networks", "only one network may have role management");
         }
+        for (service, list) in [("ssh", &m.listen.ssh), ("https", &m.listen.https)] {
+            let Some(names) = list else { continue };
+            let path = format!("management.listen.{service}");
+            if names.is_empty() {
+                self.err(&path, "expected at least one network");
+                continue;
+            }
+            if !names.contains(&m.network) {
+                self.err(
+                    &path,
+                    format!("must include management network {:?}", m.network),
+                );
+            }
+            let mut seen = BTreeSet::new();
+            for name in names {
+                if !seen.insert(name) {
+                    self.err(&path, format!("duplicate network {name:?}"));
+                    continue;
+                }
+                let Some(net) = self.doc.networks.get(name) else {
+                    self.err(&path, format!("no network named {name:?}"));
+                    continue;
+                };
+                if self
+                    .nodes()
+                    .iter()
+                    .any(|node| net.management_ipv4(node).is_none())
+                {
+                    self.err(&path, format!("network {name:?} needs a static IPv4 address for each node, not DHCP, loopback or link-local"));
+                }
+                if net
+                    .ipv6
+                    .as_ref()
+                    .is_some_and(|v| v.mode != Ipv6Mode::Static)
+                {
+                    self.err(&path, format!("network {name:?} needs static IPv6 or none"));
+                }
+            }
+        }
         if !m.anti_lockout {
             self.warn(
                 "management.anti_lockout",
@@ -1222,6 +1261,19 @@ impl Validator<'_> {
                 } else {
                     self.warn("management.sources", format!("{msg}: they match nothing"));
                 }
+            } else if m.anti_lockout
+                && four.is_empty()
+                && !six.is_empty()
+                && (m.listen.ssh.is_some() || m.listen.https.is_some())
+                && self.nodes().iter().any(|node| {
+                    !self
+                        .doc
+                        .management_addresses(node, std::slice::from_ref(&m.network))
+                        .iter()
+                        .any(std::net::IpAddr::is_ipv6)
+                })
+            {
+                self.err("management.sources", "IPv6-only sources cannot reach management.listen without a static IPv6 address on the management network for each node");
             }
         } else if self
             .doc

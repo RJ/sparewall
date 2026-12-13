@@ -3,6 +3,7 @@
 //! installs the files and reloads daemons.
 
 use std::collections::BTreeMap;
+use std::net::IpAddr;
 
 use serde::{Deserialize, Serialize};
 use sparewall_config::Document;
@@ -66,7 +67,7 @@ pub const SECRETS_DIR: &str = "/run/sparewall/secrets";
 /// The sync tunnel's private key (node secret); the master copy.
 pub const SYNC_KEY_FILE: &str = "/var/lib/sparewall/keys/sync.key";
 
-/// Subsystems a rendered file belongs to, used to decide what to reload.
+/// Subsystems of a rendering, used to decide what to reload.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Subsystem {
@@ -80,6 +81,7 @@ pub enum Subsystem {
     Ntp,
     Logging,
     Ssh,
+    Https,
     Web,
     Metrics,
     Rosenpass,
@@ -100,6 +102,7 @@ impl Subsystem {
             Subsystem::Ntp => "ntp",
             Subsystem::Logging => "logging",
             Subsystem::Ssh => "ssh",
+            Subsystem::Https => "https",
             Subsystem::Web => "web",
             Subsystem::Metrics => "metrics",
             Subsystem::Rosenpass => "rosenpass",
@@ -118,6 +121,7 @@ impl Subsystem {
             Subsystem::Ntp,
             Subsystem::Logging,
             Subsystem::Ssh,
+            Subsystem::Https,
             Subsystem::Web,
             Subsystem::Metrics,
             Subsystem::Rosenpass,
@@ -198,6 +202,12 @@ pub struct Meta {
     pub bonds: BTreeMap<String, usize>,
     /// Services this generation runs, by role (`dhcp`, `dns`, `ntp`).
     pub services: BTreeMap<String, Service>,
+    /// Static SSH addresses, excluding loopback. None means all addresses.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ssh_addresses: Option<Vec<IpAddr>>,
+    /// Static HTTPS addresses, excluding loopback. None means all addresses.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub https_addresses: Option<Vec<IpAddr>>,
     /// Bootstrap mode (generation 0).
     pub bootstrap: bool,
     /// The node's time zone (#331), an IANA name; None is UTC.
@@ -220,12 +230,15 @@ impl Rendered {
             .collect()
     }
 
-    /// Subsystems whose files differ between two renderings.
+    /// Subsystems whose files or coordinator listener bindings differ.
     pub fn changed(&self, other: &Rendered) -> Vec<Subsystem> {
         Subsystem::all()
             .iter()
             .copied()
-            .filter(|s| self.subsystem(*s) != other.subsystem(*s))
+            .filter(|s| match s {
+                Subsystem::Https => self.meta.https_addresses != other.meta.https_addresses,
+                _ => self.subsystem(*s) != other.subsystem(*s),
+            })
             .collect()
     }
 }
@@ -253,6 +266,21 @@ pub fn render(doc: &Document, node: &str) -> Result<Rendered, Error> {
     keepalived::render(doc, node, &mut out);
     conntrackd::render(doc, node, &mut out);
     logging::render(doc, &mut out);
+    let listen = &doc.management.listen;
+    let addresses = |service: &str, networks: Option<&[String]>| {
+        let Some(networks) = networks else {
+            return Ok(None);
+        };
+        let addresses = doc.management_addresses(node, networks);
+        if addresses.is_empty() || addresses.iter().any(IpAddr::is_unspecified) {
+            return Err(Error::Invalid(format!(
+                "management.listen.{service}: expected static addresses for {node}"
+            )));
+        }
+        Ok(Some(addresses))
+    };
+    out.meta.ssh_addresses = addresses("ssh", listen.ssh.as_deref())?;
+    out.meta.https_addresses = addresses("https", listen.https.as_deref())?;
     ssh::render(doc, &mut out);
     web::render(doc, &mut out);
     metrics::render(doc, node, &mut out);

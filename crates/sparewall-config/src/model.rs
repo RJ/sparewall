@@ -21,7 +21,7 @@ use serde_json::Value;
 /// (#168). A value that earlier releases reject as not built yet says so
 /// too, with `x-since-values` (`{"syslog": 4}`) on its field, and a
 /// combination of fields does in [`crate::schema::revision`] itself.
-pub const SCHEMA_VERSION: u32 = 11;
+pub const SCHEMA_VERSION: u32 = 12;
 
 /// A whole deployment: one node or an HA pair.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -227,6 +227,12 @@ pub struct Management {
     /// Only an `admin` may turn this off.
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub anti_lockout: bool,
+    /// Limit each service to this node's static addresses on the named
+    /// networks, plus loopback. Each list must include `management.network`.
+    /// Omitting a list keeps that service's default listeners.
+    #[serde(default, skip_serializing_if = "is_default")]
+    #[schemars(extend("x-since" = 12))]
+    pub listen: ManagementListen,
     /// SSH to the node.
     #[serde(default, skip_serializing_if = "is_default")]
     pub ssh: ManagementSsh,
@@ -245,6 +251,17 @@ pub struct Management {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("x-since" = 3))]
     pub sources: Option<Match>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ManagementListen {
+    /// Networks on which to listen for SSH.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ssh: Option<Vec<String>>,
+    /// Networks on which to listen for HTTPS, including health endpoints.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub https: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]

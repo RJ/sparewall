@@ -1319,6 +1319,11 @@
             "description": "Always accept SSH and HTTPS from the management network to `self`.\nOnly an `admin` may turn this off.",
             "type": "boolean"
           },
+          "listen": {
+            "$ref": "#/components/schemas/Document.ManagementListen",
+            "description": "Limit each service to this node's static addresses on the named\nnetworks, plus loopback. Each list must include `management.network`.\nOmitting a list keeps that service's default listeners.",
+            "x-since": 12
+          },
           "network": {
             "description": "The network with role `management`.",
             "type": "string"
@@ -1348,6 +1353,32 @@
         "required": [
           "network"
         ],
+        "type": "object"
+      },
+      "Document.ManagementListen": {
+        "additionalProperties": false,
+        "properties": {
+          "https": {
+            "description": "Networks on which to listen for HTTPS, including health endpoints.",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "ssh": {
+            "description": "Networks on which to listen for SSH.",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
         "type": "object"
       },
       "Document.ManagementSsh": {

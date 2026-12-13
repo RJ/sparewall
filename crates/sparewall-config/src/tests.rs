@@ -52,6 +52,111 @@ fn examples_are_valid() {
     }
 }
 
+#[test]
+fn management_listeners_are_opt_in_at_revision_12() {
+    let default = to_value(&load(TWO_NIC));
+    assert!(default["management"].get("listen").is_none());
+    for service in ["ssh", "https"] {
+        let listen = json!({service: ["lan"]});
+        let d = edit(TWO_NIC, json!({"management": {"listen": listen}}));
+        assert_valid(&d);
+        let value = to_value(&d);
+        assert_eq!(value["management"]["listen"], listen);
+        assert_eq!(schema::revision(&value), 12);
+        for (names, reason) in [
+            (json!([]), "expected at least one network"),
+            (json!(["wan"]), "must include management network"),
+            (json!(["lan", "lan"]), "duplicate network"),
+            (json!(["lan", "unknown"]), "no network named"),
+            (json!(["lan", "wan"]), "network \"wan\" needs a static IPv4"),
+        ] {
+            let d = edit(TWO_NIC, json!({"management": {"listen": {service: names}}}));
+            assert!(has_error(
+                &d,
+                &format!("management.listen.{service}: {reason}")
+            ));
+        }
+    }
+}
+
+#[test]
+fn management_listeners_use_only_fixed_node_addresses() {
+    let d = edit(
+        TWO_NIC,
+        json!({
+            "networks": {
+                "lan": {"ipv6": {"mode": "static", "prefix": "2001:db8:1::/64"}},
+                "wan": {"dhcp_client": false, "addresses": {"fw1": "192.0.2.2/24"},
+                    "gateway": "192.0.2.1", "ipv6": {"mode": "static", "prefix": "2001:db8:2::/64",
+                    "addresses": {"fw1": "2001:db8:2::42"}, "gateway": "fe80::1"}}
+            },
+            "management": {"sources": ["2001:db8:1::10"], "listen": {"ssh": ["lan", "wan"]}}
+        }),
+    );
+    assert_valid(&d);
+    let names = d.management.listen.ssh.as_ref().unwrap();
+    assert_eq!(
+        d.management_addresses("fw1", names),
+        [
+            "192.168.1.1",
+            "2001:db8:1::1",
+            "192.0.2.2",
+            "2001:db8:2::42"
+        ]
+        .map(|a| a.parse::<std::net::IpAddr>().unwrap())
+    );
+    for addr in ["0.0.0.0/32", "127.0.0.1/8", "169.254.1.1/16"] {
+        let d = edit(
+            TWO_NIC,
+            json!({"networks": {"lan": {"addresses": {"fw1": addr}}},
+            "management": {"listen": {"ssh": ["lan"]}}}),
+        );
+        assert!(has_error(
+            &d,
+            "management.listen.ssh: network \"lan\" needs a static IPv4"
+        ));
+        assert!(d.management_addresses("fw1", &["lan".into()]).is_empty());
+    }
+    let d = edit(
+        TWO_NIC,
+        json!({"networks": {"wan": {"ipv6": {"mode": "dhcpv6"}},
+        "lan": {"ipv6": {"mode": "delegated", "subnet_id": 1}}},
+        "management": {"listen": {"https": ["lan"]}}}),
+    );
+    assert!(has_error(
+        &d,
+        "management.listen.https: network \"lan\" needs static IPv6"
+    ));
+    assert_eq!(d.management_addresses("fw1", &["lan".into()]).len(), 1);
+}
+
+#[test]
+fn pair_management_listeners_exclude_vips_and_guard_against_lockout() {
+    let mut d = edit(
+        TWO_NIC_PAIR,
+        json!({
+            "networks": {"lan": {"ipv6": {"mode": "static", "prefix": "2001:db8:1::/64"}}},
+            "management": {"listen": {"https": ["lan"]}}
+        }),
+    );
+    assert_valid(&d);
+    for (node, addr) in [("fw1", "192.168.1.2"), ("fw2", "192.168.1.3")] {
+        assert_eq!(
+            d.management_addresses(node, &["lan".into()]),
+            [addr.parse::<std::net::IpAddr>().unwrap()]
+        );
+    }
+    d.management.sources = Some(model::Match::Text("2001:db8:1::10".into()));
+    assert!(has_error(&d, "management.sources: IPv6-only sources"));
+    d.management.anti_lockout = false;
+    assert_valid(&d);
+    d.networks.get_mut("lan").unwrap().addresses.remove("fw2");
+    assert!(has_error(
+        &d,
+        "management.listen.https: network \"lan\" needs a static IPv4"
+    ));
+}
+
 /// #177: the management network may be an ordinary one, in a zone; then
 /// who reaches the node is worth saying, and the sync tunnel may share it.
 #[test]

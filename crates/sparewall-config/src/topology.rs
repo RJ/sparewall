@@ -1,6 +1,7 @@
 //! Derived facts about a document: interface names, zone membership, subnets.
 
 use std::collections::BTreeMap;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use ipnet::Ipv4Net;
 
@@ -67,6 +68,19 @@ pub fn reserved_iface(name: &str) -> bool {
             .is_some_and(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()))
 }
 
+impl Network {
+    pub(crate) fn management_ipv4(&self, node: &str) -> Option<Ipv4Addr> {
+        let a = self.addresses.get(node)?.0.addr();
+        (!self.dhcp_client
+            && !a.is_unspecified()
+            && !a.is_loopback()
+            && !a.is_link_local()
+            && !a.is_multicast()
+            && !a.is_broadcast())
+        .then_some(a)
+    }
+}
+
 impl Document {
     /// True for an HA pair, false for a standalone node.
     pub fn is_pair(&self) -> bool {
@@ -127,6 +141,37 @@ impl Document {
         }
         out.sort();
         out.dedup();
+        out
+    }
+
+    /// Static listener addresses in network order, without loopback or VIPs.
+    pub fn management_addresses(&self, node: &str, networks: &[String]) -> Vec<IpAddr> {
+        let mut out = Vec::new();
+        for name in networks {
+            let Some(net) = self.networks.get(name) else {
+                continue;
+            };
+            let Some(addr) = net.management_ipv4(node) else {
+                continue;
+            };
+            out.push(IpAddr::V4(addr));
+            // A pair has no per-node global IPv6 addresses, even on a
+            // static prefix. Standalone inside networks use prefix::1.
+            if self.is_pair() {
+                continue;
+            }
+            if let Some(v6) = net.ipv6.as_ref().filter(|v| v.mode == Ipv6Mode::Static) {
+                let addr = if net.role == NetworkRole::Wan {
+                    v6.addresses.get(node).copied()
+                } else {
+                    v6.prefix
+                        .map(|p| Ipv6Addr::from(u128::from(p.0.network()) | 1))
+                };
+                if let Some(a) = addr.filter(|a| crate::validate::ipv6_routable(*a)) {
+                    out.push(IpAddr::V6(a));
+                }
+            }
+        }
         out
     }
 

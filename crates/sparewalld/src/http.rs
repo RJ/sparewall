@@ -17,6 +17,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::listeners::Listeners;
 use http_body_util::combinators::BoxBody;
 use http_body_util::{BodyExt, Full};
 use hyper::body::{Bytes, Incoming};
@@ -24,7 +25,6 @@ use hyper::{Request, Response, StatusCode};
 use hyper_util::rt::{TokioIo, TokioTimer};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use tokio::net::TcpListener;
 use tokio::sync::broadcast;
 use tokio_rustls::TlsAcceptor;
 use tokio_rustls::rustls;
@@ -437,7 +437,7 @@ async fn handle(
 /// Serve the health endpoints, and pass the rest to `sparewall-httpd`'s
 /// socket at `web`, until the listener fails.
 pub async fn serve(
-    listener: TcpListener,
+    listener: Listeners,
     tls: Arc<Tls>,
     core: Core,
     events: broadcast::Sender<Value>,
@@ -490,7 +490,7 @@ impl Limits {
 
 /// Accept TLS connections within `limits`, serving each with the service
 /// `make` returns for its peer, and whether it holds a health-only slot.
-async fn accept_loop<M, S, B>(listener: TcpListener, tls: Arc<Tls>, limits: Limits, make: M)
+async fn accept_loop<M, S, B>(listener: Listeners, tls: Arc<Tls>, limits: Limits, make: M)
 where
     M: Fn(SocketAddr, bool) -> S,
     S: hyper::service::Service<Request<Incoming>, Response = Response<B>> + Send + 'static,
@@ -713,14 +713,19 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let cert = self_signed(dir.path(), "fw1").unwrap();
         let tls = Arc::new(Tls::new(&cert).unwrap());
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        tokio::spawn(accept_loop(listener, tls, limits, |_, health_only| {
-            hyper::service::service_fn(move |_req: Request<Incoming>| async move {
-                let body = if health_only { "health only" } else { "ok" };
-                Ok::<_, Infallible>(Response::new(Full::new(Bytes::from(body))))
-            })
-        }));
+        tokio::spawn(accept_loop(
+            listener.into(),
+            tls,
+            limits,
+            |_, health_only| {
+                hyper::service::service_fn(move |_req: Request<Incoming>| async move {
+                    let body = if health_only { "health only" } else { "ok" };
+                    Ok::<_, Infallible>(Response::new(Full::new(Bytes::from(body))))
+                })
+            },
+        ));
         let mut roots = rustls::RootCertStore::empty();
         roots.add(cert.cert_der.clone().into()).unwrap();
         let client =

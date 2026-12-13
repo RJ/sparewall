@@ -279,6 +279,54 @@ fn changed_subsystems() {
 }
 
 #[test]
+fn ssh_listens_on_loopback_and_only_the_nodes_own_addresses() {
+    let mut doc = example("pair.yaml");
+    doc.management.ssh.password = true;
+    let default = render(&doc, "fw1").unwrap();
+    doc.management.listen.ssh = Some(vec!["mgmt".into(), "users".into()]);
+    let fw1 = render(&doc, "fw1").unwrap();
+    let fw2 = render(&doc, "fw2").unwrap();
+    assert_eq!(default.changed(&fw1), vec![Subsystem::Ssh]);
+    assert_eq!(
+        fw1.meta.ssh_addresses,
+        Some(vec![
+            "10.0.99.2".parse().unwrap(),
+            "192.0.2.2".parse().unwrap()
+        ])
+    );
+    let path = "ssh/sparewall.conf";
+    let content = format!("{}\n{}", fw1.files[path], fw2.files[path]);
+    insta::assert_snapshot!("ssh_listeners", content);
+}
+
+#[test]
+fn ssh_missing_address_does_not_fall_back_to_wildcard() {
+    let mut doc = example("pair.yaml");
+    doc.management.listen.ssh = Some(vec!["missing".into()]);
+    let err = render(&doc, "fw1").unwrap_err();
+    assert!(err.to_string().contains("management.listen.ssh"), "{err}");
+}
+
+#[test]
+fn https_listener_changes_are_visible_without_web_or_files() {
+    let mut doc = example("pair.yaml");
+    let default = render(&doc, "fw2").unwrap();
+    doc.management.listen.https = Some(vec!["mgmt".into()]);
+    let bound = render(&doc, "fw2").unwrap();
+    assert_eq!(bound.meta.ssh_addresses, None);
+    assert_eq!(
+        bound.meta.https_addresses,
+        Some(vec!["10.0.99.3".parse().unwrap()])
+    );
+    assert_eq!(default.files, bound.files);
+    assert_eq!(default.changed(&bound), vec![Subsystem::Https]);
+    assert_eq!(Subsystem::Https.dir(), "https");
+    doc.management.listen.https = Some(vec!["mgmt".into(), "users".into()]);
+    let expanded = render(&doc, "fw2").unwrap();
+    assert_eq!(bound.changed(&expanded), vec![Subsystem::Https]);
+}
+
+#[test]
 fn web_runs_only_when_enabled() {
     let mut doc = example("standalone.yaml");
     let off = render(&doc, "fw1").unwrap();

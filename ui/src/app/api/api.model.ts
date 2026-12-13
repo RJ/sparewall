@@ -430,6 +430,10 @@ export interface Schemas {
     /** Always accept SSH and HTTPS from the management network to `self`.
      * Only an `admin` may turn this off. */
     "anti_lockout"?: boolean;
+    /** Limit each service to this node's static addresses on the named
+     * networks, plus loopback. Each list must include `management.network`.
+     * Omitting a list keeps that service's default listeners. */
+    "listen"?: Schemas["Document.ManagementListen"];
     /** The network with role `management`. */
     "network": string;
     /** Who on the management network reaches SSH and HTTPS through the
@@ -445,6 +449,12 @@ export interface Schemas {
      * port, next to the health endpoints. Off by default; reached only
      * where HTTPS is, the management network. */
     "web"?: boolean;
+  };
+  "Document.ManagementListen": {
+    /** Networks on which to listen for HTTPS, including health endpoints. */
+    "https"?: Array<string> | null;
+    /** Networks on which to listen for SSH. */
+    "ssh"?: Array<string> | null;
   };
   "Document.ManagementSsh": {
     /** Also accept the `admin` password (`sparewall passwd`) over SSH, not

@@ -129,7 +129,10 @@ enum NftBaseline {
     Unverified(String),
 }
 
+type HttpsListener = dyn Fn(Option<&[std::net::IpAddr]>) -> Result<(), Error> + Send + Sync;
+
 pub struct Coordinator<S: System> {
+    https_listener: Option<Box<HttpsListener>>,
     store: Store,
     sys: S,
     identity: Identity,
@@ -289,6 +292,7 @@ impl<S: System> Coordinator<S> {
             events: Vec::new(),
             keep: DEFAULT_KEEP,
             extra_checks: Default::default(),
+            https_listener: None,
             nft_loaded: NftBaseline::None,
             schedules_on: BTreeMap::new(),
             decision_unsure: false,
@@ -406,6 +410,15 @@ impl<S: System> Coordinator<S> {
     /// The generations this release could not read at boot, and why.
     pub fn unreadable(&self) -> impl Iterator<Item = (u64, &str)> {
         self.unreadable.iter().map(|(id, e)| (*id, e.as_str()))
+    }
+
+    /// Attach the daemon's in-process listener after boot, including the
+    /// running generation. Subsequent changes participate in activation and undo.
+    pub fn attach_https(&mut self, listener: Box<HttpsListener>) -> Result<(), Error> {
+        let rendered = self.rendered_for(self.live_id(&self.store.state()?))?;
+        let result = listener(rendered.meta.https_addresses.as_deref());
+        self.https_listener = Some(listener);
+        result
     }
 
     pub fn node(&self) -> &str {
@@ -2069,6 +2082,11 @@ impl<S: System> Coordinator<S> {
                     .collect();
                 if !links.is_empty() {
                     self.sys.networkd_reconfigure(&links)?;
+                }
+                if let Some(listener) = &self.https_listener
+                    && old.is_none_or(|o| o.meta.https_addresses != r.meta.https_addresses)
+                {
+                    listener(r.meta.https_addresses.as_deref())?;
                 }
                 self.sys
                     .services_apply(&restart_where_needed(&r.meta, old), &changed_list)?;

@@ -1309,8 +1309,19 @@ impl Validator<'_> {
             let fixed = !o.elements.is_empty() || !o.suffixes.is_empty();
             match (&o.dynamic, fixed) {
                 (Some(_), true) => self.err(&p, "a dynamic object has no static elements"),
-                (None, false) => self.warn(&p, "object is empty"),
+                (None, false) if o.resolved.is_none() => self.warn(&p, "object is empty"),
                 _ => {}
+            }
+            if let Some(r) = &o.resolved {
+                // Its own elements or a network's fill: a third source
+                // would leave it unsaid which one the addresses came from.
+                if fixed {
+                    self.err(&p, "resolved cannot be combined with elements or suffixes");
+                }
+                if o.dynamic.is_some() {
+                    self.err(&p, "resolved cannot be combined with dynamic");
+                }
+                self.resolved(&format!("{p}.resolved"), o.kind, r);
             }
             if let Some(d) = &o.dynamic {
                 match (o.kind, doc.networks.get(&d.network)) {
@@ -1378,6 +1389,53 @@ impl Validator<'_> {
                     );
                 }
             }
+        }
+    }
+
+    fn resolved(&mut self, p: &str, kind: ObjectKind, r: &crate::model::Resolved) {
+        use crate::filters::{is_name, normalize};
+        if r.names.is_empty() {
+            self.err(format!("{p}.names"), "empty list");
+        }
+        let mut seen = BTreeSet::new();
+        for (i, n) in r.names.iter().enumerate() {
+            let np = format!("{p}.names[{i}]");
+            if n.starts_with("*.") {
+                self.err(np, "wildcards cannot enumerate hosts: list each host name");
+                continue;
+            }
+            if normalize(n).parse::<std::net::IpAddr>().is_ok() {
+                self.err(
+                    np,
+                    format!("{n:?} is an address, not a name: use elements for addresses"),
+                );
+            } else if !is_name(n) {
+                self.err(
+                    np,
+                    format!("{n:?} is not a host name, such as cdn.example.org"),
+                );
+            } else if !seen.insert(normalize(n)) {
+                self.err(np, "given twice");
+            }
+        }
+        if let Some(x) = &r.refresh {
+            match crate::filters::duration_secs(x) {
+                None => self.err(
+                    format!("{p}.refresh"),
+                    format!("{x:?} is not a duration such as 24h, 2h or 1d"),
+                ),
+                Some(s) if s < crate::model::MIN_RESOLVED_REFRESH_SECS => self.err(
+                    format!("{p}.refresh"),
+                    format!(
+                        "refresh must be at least {}m",
+                        crate::model::MIN_RESOLVED_REFRESH_SECS / 60
+                    ),
+                ),
+                Some(_) => {}
+            }
+        }
+        if kind == ObjectKind::Port {
+            self.err(p, "a port object cannot be resolved");
         }
     }
 

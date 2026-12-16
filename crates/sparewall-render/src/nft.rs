@@ -900,6 +900,9 @@ pub(crate) fn render(doc: &Document, node: &str, out: &mut Rendered) -> Result<(
 
     // --- named sets ---------------------------------------------------------
     for (name, o) in &doc.objects {
+        if o.resolved.is_some() {
+            out.meta.preserved_sets.push(name.clone());
+        }
         let (ty, elements): (&str, Vec<String>) = match (&o.kind, &o.dynamic) {
             (ObjectKind::Ipv4, Some(d)) => {
                 let dhcp = doc.networks.get(&d.network).is_some_and(|n| n.dhcp_client);

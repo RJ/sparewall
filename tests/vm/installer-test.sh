@@ -59,10 +59,10 @@ fi
 sudo chown -R "$(id -u):$(id -g)" output
 ls -la output/bootiso/install.iso
 
-# A 20 GB disk, with a partition table made by sfdisk from $1.
+# A sparse disk, with a partition table made by sfdisk from $2.
 disk() { # qcow2 sfdisk-script
     rm -f "$1" disk.raw
-    truncate -s 20G disk.raw
+    truncate -s "${3:-20G}" disk.raw
     printf '%s\n' "$2" | sfdisk -q disk.raw
     qemu-img convert -O qcow2 disk.raw "$1"
     rm -f disk.raw
@@ -110,7 +110,8 @@ sfdisk -d used.raw | grep -q 'start=' || fail "the refused disk lost its partiti
 rm -f used.qcow2 used.raw
 
 log "installing with no network, to a disk with an empty partition table"
-disk installed.qcow2 'label: gpt'
+# Exercise Anaconda's separate-home threshold without allocating a large file.
+disk installed.qcow2 'label: gpt' 233G
 run_installer installed.qcow2 2400 install.serial || fail "the installer did not finish"
 if grep -aq "The installer will now terminate" install.serial; then
     sed 's/\x1b\[[0-9;?]*[A-Za-z]//g' install.serial | grep -a -B3 -A8 "exact error message" >&2 || true
@@ -176,6 +177,8 @@ until vm true 2>/dev/null; do
     [ $SECONDS -lt $deadline ] || fail "no SSH on the installed system"
     sleep 5
 done
+vm 'systemctl is-active --quiet local-fs.target && test -L /home && test -d /var/home/admin' \
+    || fail "the installed system did not bring up local filesystems with bootc's /home layout"
 # Every denial, hidden or not, on the console without rate limiting, so
 # that a failure that cuts SSH still shows what was denied.
 vm 'sudo semodule -DB && sudo sysctl -q -w kernel.printk_ratelimit=0 kernel.printk_ratelimit_burst=100000' \

@@ -113,6 +113,7 @@ wait_ssh() {
 wait_ssh 900
 log "up: $(vm uname -r)"
 full_audit vm fw1
+verity_fs vm fw1
 
 vm 'systemctl is-system-running --wait' || {
     vm 'systemctl --failed --no-legend'

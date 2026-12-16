@@ -90,7 +90,11 @@ Where the implementation departs from, or settles open questions in,
   (no partitions, no whole-disk filesystem, LVM or RAID signature; an
   empty partition table counts as blank). Otherwise its `%pre` stops
   the install with a message; `sparewall.erase=DISK` on the kernel
-  command line erases the named disk regardless. Without a kickstart,
+  command line erases the named disk regardless. It partitions with
+  `reqpart --add-boot` and an explicit ext4 root made with
+  `-O verity`: `autopart` takes no mkfs options, and Anaconda's ext4
+  has no fs-verity otherwise. bootc-image-builder's own disk images
+  (`--rootfs ext4`) have the feature already. Without a kickstart,
   Anaconda waits at its interactive screens. bootc pulls the
   logically bound provider images from their registry during the
   install unless the target's image store already has them, and

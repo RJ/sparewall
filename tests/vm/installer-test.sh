@@ -28,16 +28,21 @@ fail() { echo "FAIL: $*" >&2; exit 1; }
 cleanup() {
     local rc=$?
     if [ $rc -ne 0 ]; then
-        for f in refused.serial install.serial installed.serial; do
+        for f in refused.serial install.serial installed.serial uefi-install.serial uefi.serial; do
             [ -f "$f" ] && { echo "--- $f"; sudo tail -80 "$f"; }
         done
         # The installed node's denials, from its console: they show
         # there even when SSH does not.
         [ -f installed.serial ] && { echo "--- denials on the installed node"; sudo grep -a 'avc: *denied' installed.serial || echo none; }
     fi
-    [ -f installed.pid ] && sudo kill "$(sudo cat installed.pid)" 2>/dev/null || true
+    local p
+    for p in installed.pid uefi.pid; do
+        [ -f "$p" ] && sudo kill "$(sudo cat "$p")" 2>/dev/null || true
+    done
 }
 trap cleanup EXIT
+# shellcheck source=conformance.sh
+. "$HERE/conformance.sh"
 
 log "building the installer ISO from $IMAGE"
 if [ ! -f output/bootiso/install.iso ]; then
@@ -52,7 +57,7 @@ if [ ! -f output/bootiso/install.iso ]; then
         -v "$WORK/output:/output" \
         -v "$HERE/../../image/installer.toml:/config.toml:ro" \
         -v /var/lib/containers/storage:/var/lib/containers/storage \
-        "$BIB" --type anaconda-iso --rootfs xfs "$IMAGE"
+        "$BIB" --type anaconda-iso --rootfs ext4 "$IMAGE"
     sudo chown -R "$(id -u):$(id -g)" output
     "$HERE/../../image/embed-bound-images.sh" "$IMAGE" output/bootiso/install.iso
 fi
@@ -79,9 +84,12 @@ args=$(sed -nE 's/^[[:space:]]*linux(efi)?[[:space:]]+[^[:space:]]+[[:space:]]+/
 [ -n "$args" ] || fail "no kernel arguments in the ISO's grub.cfg"
 echo "installer arguments: $args"
 # The kickstart installs unattended to the first fixed disk and reboots;
-# -no-reboot turns that into an exit.
+# -no-reboot turns that into an exit. FIRMWARE holds QEMU's firmware
+# arguments: none is SeaBIOS, so a BIOS install.
+FIRMWARE=()
 run_installer() { # disk timeout serial-log
     timeout "$2" sudo qemu-system-x86_64 -machine q35,accel=kvm -cpu host -m 3072 -smp 2 \
+        "${FIRMWARE[@]}" \
         -drive "file=$1,if=virtio,format=qcow2" \
         -cdrom output/bootiso/install.iso \
         -kernel iso/vmlinuz -initrd iso/initrd.img -append "$args console=ttyS0" \
@@ -194,6 +202,12 @@ done
 vm 'sudo sparewall secret list' | grep -q '^admin-password ' \
     || fail "the seeded admin password is not the admin-password secret"
 
+log "the root filesystem: ext4 with fs-verity support (#525)"
+verity_fs vm fw1
+# Partition types, as reqpart chose them for the firmware.
+parts() { vm 'lsblk -no PARTTYPENAME' | sed 's/ *$//'; }
+parts | grep -x 'BIOS boot' >/dev/null || fail "a BIOS install has no BIOS boot partition: $(parts | paste -sd,)"
+
 log "a seed for another node is refused, and says so"
 refused() {
     vm 'sudo sparewall health --verbose -o json' \
@@ -253,4 +267,44 @@ mislabelled=$(vm 'sudo restorecon -Rnvx /boot' | grep -c 'Would relabel' || true
 bootupd=$(vm 'sudo journalctl -b -k --no-pager; sudo journalctl -b --no-pager _TRANSPORT=audit' \
     | grep -cE 'avc: +denied .*scontext=[^ ]*:bootupd_t:' || true)
 [ "$bootupd" = 0 ] || fail "bootupd was denied $bootupd times"
+log "installing under UEFI firmware (#525)"
+# The same ISO and kickstart, booted by OVMF: the kernel starts as an EFI
+# program, so Anaconda sees EFI and reqpart makes an EFI system
+# partition instead of a BIOS boot one.
+sudo kill "$(sudo cat installed.pid)"
+while sudo kill -0 "$(sudo cat installed.pid)" 2>/dev/null; do sleep 1; done
+sudo rm -f installed.pid
+OVMF_CODE=${OVMF_CODE:-/usr/share/OVMF/OVMF_CODE_4M.fd}
+OVMF_VARS=${OVMF_VARS:-/usr/share/OVMF/OVMF_VARS_4M.fd}
+# The machine's own variables, kept from the install to its first boot:
+# the installer adds the boot entry there.
+cp "$OVMF_VARS" uefi-vars.fd
+FIRMWARE=(-drive "if=pflash,format=raw,readonly=on,file=$OVMF_CODE"
+    -drive if=pflash,format=raw,file=uefi-vars.fd)
+disk uefi.qcow2 'label: gpt'
+run_installer uefi.qcow2 2400 uefi-install.serial || fail "the UEFI install did not finish"
+if grep -aq "The installer will now terminate" uefi-install.serial; then
+    sed 's/\x1b\[[0-9;?]*[A-Za-z]//g' uefi-install.serial | grep -a -B3 -A8 "exact error message" >&2 || true
+    fail "the UEFI install failed"
+fi
+# The corrected seed stick again, for the identity and SSH key.
+sudo qemu-system-x86_64 -machine q35,accel=kvm -cpu host -m 2048 -smp 2 \
+    "${FIRMWARE[@]}" \
+    -drive "file=uefi.qcow2,if=none,id=disk,format=qcow2" \
+    -device "virtio-blk-pci,drive=disk,bootindex=0" \
+    -netdev "user,id=n0,restrict=on,hostfwd=tcp:127.0.0.1:${SSH_PORT}-:22" \
+    -device "virtio-net-pci,netdev=n0,mac=$MAC,bus=pcie.0,addr=0x5" \
+    -drive "file=seed2.img,if=none,id=seed,format=raw,readonly=on" \
+    -device "usb-ehci" -device "usb-storage,drive=seed,id=stick,removable=on,bootindex=1" \
+    -display none -serial "file:uefi.serial" -pidfile uefi.pid -daemonize
+deadline=$((SECONDS + 900))
+until vm true 2>/dev/null; do
+    [ $SECONDS -lt $deadline ] || fail "no SSH on the system installed under UEFI"
+    sleep 5
+done
+vm 'test -d /sys/firmware/efi' || fail "the UEFI install did not boot under UEFI"
+verity_fs vm fw1
+parts | grep -x 'EFI System' >/dev/null || fail "a UEFI install has no EFI system partition: $(parts | paste -sd,)"
+vm 'systemctl is-active sparewalld' >/dev/null || fail "sparewalld is not running on the UEFI install"
+
 log "installer PASS"

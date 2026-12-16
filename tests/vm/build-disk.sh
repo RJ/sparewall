@@ -27,6 +27,6 @@ if [ ! -f output/qcow2/disk.qcow2 ]; then
         "${auth[@]}" \
         -v "$WORK/output:/output" \
         -v /var/lib/containers/storage:/var/lib/containers/storage \
-        "$BIB" --type qcow2 --rootfs xfs "$IMAGE"
+        "$BIB" --type qcow2 --rootfs ext4 "$IMAGE"
 fi
 sudo chown -R "$(id -u):$(id -g)" output

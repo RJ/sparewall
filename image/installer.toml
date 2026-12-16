@@ -23,9 +23,13 @@ rootpw --lock
 zerombr
 %include /tmp/sparewall-disk.ks
 clearpart --all --initlabel --disklabel=gpt
-# On large disks a GPT home partition triggers home.mount in addition to
-# var-home.mount. /home is a symlink on bootc, so the second mount fails.
-autopart --nohome --noswap --type=plain --fstype=xfs
+# The partitions the firmware needs (EFI or BIOS boot) and /boot, then
+# the root: ext4 with fs-verity support, for verified boot (#327).
+# autopart can't pass mkfs options, and anaconda's ext4 lacks verity.
+# No separate /home, as autopart makes on large disks: /home is a symlink
+# on bootc, so GPT auto-discovery's home.mount fails local-fs.target.
+reqpart --add-boot
+part / --fstype=ext4 --size=8192 --grow --mkfsoptions="-O verity"
 reboot --eject
 
 %pre --erroronfail

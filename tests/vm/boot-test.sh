@@ -88,7 +88,7 @@ cleanup() {
     if [ -f qemu.pid ]; then sudo kill "$(sudo cat qemu.pid)" 2>/dev/null || true; fi
     pkill -f "tpmstate dir=$WORK/tpm" 2>/dev/null || true
     if [ -f rest-server.pid ]; then kill "$(cat rest-server.pid)" 2>/dev/null || true; fi
-    sudo podman rm -f sw-syslog >/dev/null 2>&1 || true
+    sudo podman rm -f sw-syslog sw-registry >/dev/null 2>&1 || true
     sudo chmod a+r serial.log 2>/dev/null || true
 }
 trap cleanup EXIT
@@ -120,6 +120,13 @@ vm 'systemctl is-system-running --wait' || {
     vm 'sudo journalctl -b -p warning --no-pager | tail -100'
 }
 vm 'sudo journalctl -b -u sparewall-early -u sparewalld --no-pager | tail -40'
+# The disk came from an image that doesn't require fs-verity, so none of
+# its objects have it: the first boot turns it on (#526).
+vm 'sudo journalctl -b -u sparewall-verity-ready -o cat --no-pager'
+vm 'sudo cat /var/lib/sparewall/verity.json' > verity-first.json \
+    || fail "the readiness step left no status: $(vm 'systemctl status --no-pager sparewall-verity-ready' || true)"
+jq -e '.state == "ready" and .enabled > 0 and .verity == .objects' verity-first.json >/dev/null \
+    || fail "the first boot did not make the node ready for verified boot: $(cat verity-first.json)"
 
 log "bootstrap mode"
 vm 'sudo sparewall status'
@@ -224,6 +231,9 @@ fi
 vm 'sudo journalctl -b -u sparewall-label-sysroot --no-pager' > label-sysroot.txt || true
 grep -q 'was scanned on an earlier boot' label-sysroot.txt \
     || fail "sparewall-label-sysroot walked /sysroot again on a second boot: $(cat label-sysroot.txt; vm 'sudo cat /var/lib/sparewall/sysroot-labelled' || true)"
+# Nor is there anything left to make ready (#526).
+vm 'sudo cat /var/lib/sparewall/verity.json' | jq -e '.state == "ready" and .enabled == 0' >/dev/null \
+    || fail "the readiness step changed objects on a second boot: $(vm 'sudo cat /var/lib/sparewall/verity.json' || true)"
 
 log "metrics, with host metrics from node_exporter"
 token=$(vm 'sudo sparewall token create ci-monitor --role monitor -q')
@@ -844,6 +854,71 @@ grep -qE "running generation [0-9]+, the newest it reads" unreadable-health.txt 
 vm 'sudo sparewall rollback' >/dev/null || fail "cannot roll back from an unreadable generation"
 [ "$(check_level generation)" = ok ] || fail "generation not ok after the rollback: $(vm 'sudo sparewall health --verbose' || true)"
 [ "$(check_level applied)" = ok ] || fail "the rollback is not applied: $(vm 'sudo sparewall health --verbose' || true)"
+
+log "verified boot: every object has fs-verity (#526)"
+[ "$(check_level verified-boot)" = ok ] \
+    || fail "verified-boot is not ok: $(vm 'sudo sparewall health --verbose' || true)"
+[ "$(vm 'sudo ostree config --repo=/sysroot/ostree/repo get ex-integrity.fsverity')" = true ] \
+    || fail "the repository does not ask ostree for fs-verity"
+# lsattr's V: fs-verity.
+lacking() {
+    vm 'sudo sh -c "find /sysroot/ostree/repo/objects -name \"*.file\" -type f -print0 | xargs -0 lsattr"' \
+        | grep -vc '^[^ ]*V' || true
+}
+n=$(lacking)
+[ "$n" = 0 ] || fail "$n objects lack fs-verity"
+# Run again, it finds nothing to do, quickly, and changes nothing.
+config=$(vm 'sudo stat -c "%i %y" /sysroot/ostree/repo/config')
+t0=$SECONDS
+vm 'sudo systemctl start sparewall-verity-ready.service'
+took=$((SECONDS - t0))
+vm 'sudo cat /var/lib/sparewall/verity.json' | jq -e '.state == "ready" and .enabled == 0' >/dev/null \
+    || fail "a second run was not a no-op: $(vm 'sudo cat /var/lib/sparewall/verity.json' || true)"
+[ "$took" -lt 30 ] || fail "a second run took ${took}s"
+[ "$(vm 'sudo stat -c "%i %y" /sysroot/ostree/repo/config')" = "$config" ] \
+    || fail "a second run rewrote the repository's config"
+echo "second run: ${took}s"
+
+log "verified boot: an image that requires fs-verity boots verified (#327)"
+# As #327's image will: composefs with verity required, in prepare-root's
+# config and in the initramfs that reads it. The image names a dracut
+# module for clevis, which it doesn't install (#328).
+printf '%s\n' "FROM $IMAGE" \
+    'RUN sed -i "s/^enabled = yes$/enabled = verity/" /usr/lib/ostree/prepare-root.conf \' \
+    '    && grep -qx "enabled = verity" /usr/lib/ostree/prepare-root.conf \' \
+    '    && kver=$(ls /usr/lib/modules) \' \
+    '    && dracut --force --no-hostonly --omit "clevis clevis-pin-tpm2" /usr/lib/modules/$kver/initramfs.img $kver' \
+    > verity.Containerfile
+sudo podman build -q -t localhost/sparewall:verity -f verity.Containerfile "$(mktemp -d)" >/dev/null
+# From a registry, so the node pulls only the layers it lacks.
+sudo podman run -d --name sw-registry -p 5000:5000 quay.io/libpod/registry:2.8.2 >/dev/null
+deadline=$((SECONDS + 30))
+until curl -sf http://127.0.0.1:5000/v2/ >/dev/null; do
+    [ $SECONDS -lt $deadline ] || fail "the registry did not start"
+    sleep 1
+done
+sudo podman push -q --tls-verify=false localhost/sparewall:verity docker://127.0.0.1:5000/sparewall:verity
+printf '[[registry]]\nlocation = "10.0.2.2:5000"\ninsecure = true\n' \
+    | vm 'sudo tee /etc/containers/registries.conf.d/50-test.conf >/dev/null'
+vm 'sudo jq ".transports.docker[\"10.0.2.2:5000\"] = [{\"type\": \"insecureAcceptAnything\"}]" /etc/containers/policy.json > /tmp/policy.json && sudo install -m 0644 /tmp/policy.json /etc/containers/policy.json'
+vm 'sudo bootc switch 10.0.2.2:5000/sparewall:verity' | tail -3
+# ostree turned fs-verity on for what it just wrote. A node that wasn't
+# ready would stop in the initramfs at the next boot, with no rollback
+# (#328).
+n=$(lacking)
+[ "$n" = 0 ] || fail "$n objects lack fs-verity after the switch"
+vm 'sudo systemctl reboot' || true
+sleep 15
+wait_ssh 600
+vm 'systemctl is-system-running --wait' || vm 'systemctl --failed --no-legend'
+vm 'grep -qx "enabled = verity" /usr/lib/ostree/prepare-root.conf' || fail "the node did not boot the verity image"
+# composefs's overlay over the objects, refusing any without fs-verity.
+root=$(vm 'findmnt -no FSTYPE,OPTIONS /')
+[[ $root == overlay*verity=require* ]] \
+    || fail "the root is not verified: $root; $(vm 'sudo journalctl -b -u ostree-prepare-root --no-pager' || true)"
+vm 'systemctl is-active sparewalld.service' >/dev/null || fail "sparewalld is not active on the verity image"
+[ "$(check_level verified-boot)" = ok ] \
+    || fail "verified-boot is not ok on the verity image: $(vm 'sudo sparewall health --verbose' || true)"
 
 log "the coordinator's SELinux domain"
 selinux_report vm fw1

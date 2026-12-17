@@ -1230,6 +1230,7 @@ running system, each repeated on every health request:
 | `ddns` | On the node that updates them (standalone, or the master), each dynamic DNS entry's last update succeeded, its address is public, and its names resolve to it. Degraded, never failed | That resolvers elsewhere have the new address yet |
 | `crypto-policy` | The host's system-wide crypto policy offers a post-quantum (ML-KEM) key exchange to sshd, OpenSSL and GnuTLS (chrony's NTS), as its generated configuration under `/etc/crypto-policies/back-ends` says. Every policy Fedora ships does; the `NO-PQ` subpolicy, or a custom one, may not, and the check names what each library loses ([design.md](design.md#cryptography)). Read every 10 minutes. Degraded, never failed | The provider images' own policies, which the image's tests check |
 | `selinux` | SELinux is enforcing, and no denial by the coordinator's domain or on its types has been logged since the last acknowledgement. Degraded, never failed; it stays degraded, across reboots, until `sparewall health ack selinux`, or Acknowledge on the web UI's status page (which records who acknowledged). `sparewall_selinux_denials_total` on `/metrics` counts every denial, for alerting | Denials before sparewalld started, or of other domains on other types |
+| `verified-boot` | The node's disk is ready for an image that requires fs-verity ([Verified boot](#verified-boot)): the root filesystem holds it, every ostree object has it, and ostree turns it on for what it writes. Read every 15 seconds from what `sparewall-verity-ready` found at boot. Degraded, never failed: on XFS, or ext4 made without the `verity` feature, it says to rebuild the node; if the step couldn't finish, it says why. Ok, saying it's checking, while the step still runs (a first boot's pass takes minutes) | That the running image requires it |
 
 Any change to the firewall made outside Sparewall (`nft flush`, an extra
 rule, a changed policy) fails `nft` and `applied`, so the node reports
@@ -1812,6 +1813,60 @@ Every attempt, skipped, started, succeeded or failed, is logged with
 `sparewall_scheduled_upgrade_blocked`. `testing` with a window installs
 every passing build of main unattended, and validation warns about it. A
 standalone node accepts its one reboot of downtime inside the window.
+
+## Verified boot
+
+Verified boot (#327) will have a node refuse any file of its image that
+isn't what was built: fs-verity checks each file of the image as it is
+read. A later release's image will require it. 0.13.0 gets nodes ready
+for that, and its own image boots with or without it.
+
+A node is ready when its root filesystem can hold fs-verity and every
+object ostree keeps for the image has it. At every boot,
+`sparewall-verity-ready.service` checks:
+
+- **On ext4 with the `verity` feature** (every node installed from
+  0.13.0 or later media), it turns fs-verity on for each object that
+  lacks it, and tells ostree to turn it on for every object it writes
+  from then on. The first boot after the install, or after the upgrade
+  to 0.13.0, does the work: about half a minute in a VM. Later boots
+  only check. It waits while an upgrade writes to the repository, and
+  never holds up the boot.
+- **On XFS** (nodes installed from earlier media), or ext4 made without
+  the feature, nothing can hold fs-verity, and nothing is changed. The
+  node keeps working, but it can't run an image that requires it.
+
+The `verified-boot` health check says which. It's ok once the node is
+ready. It's degraded on a disk that can't be made ready, with a pointer
+to [Moving to ext4](#moving-to-ext4), and degraded with the reason
+while the step hasn't finished. The step tries again at the next boot,
+or now with `sudo systemctl start sparewall-verity-ready`. The check
+is advisory: it doesn't move the gateway addresses or hold back an
+upgrade. `/var/lib/sparewall/verity.json` has the counts.
+
+### Moving to ext4
+
+To check a node's root filesystem, run `findmnt -no FSTYPE /sysroot`.
+No tool converts XFS to ext4 in place, so an XFS node moves by being
+installed again from 0.13.0 or later media, which install on ext4
+with the `verity` feature.
+
+- **A pair:** rebuild one node at a time beside its peer
+  ([pairing.md](pairing.md#rebuilding-one-node)). The peer keeps the
+  gateway addresses and hands the new node its configuration and
+  secrets, so no backup is needed. Once the first node is back in sync,
+  rebuild the other the same way.
+- **A standalone node:** back it up, install it again, and restore it
+  ([Backup and restore](#backup-and-restore)). Take a bundle with
+  `sparewall backup`, and keep it and the backup password somewhere
+  other than the node. Install from the new media with the same node
+  name, then run `sparewall restore` before applying anything. The node
+  is down for the reinstall.
+
+There's no hurry until the release that requires verified boot. An XFS
+node upgrades to and runs 0.13.0 as before, and that release's
+`sparewall upgrade` will refuse to install its image on a node that
+isn't ready.
 
 ## SELinux
 

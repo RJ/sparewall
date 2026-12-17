@@ -151,6 +151,33 @@ Where the implementation departs from, or settles open questions in,
   unlabelled under `/sysroot`. A deployment it found clean is recorded
   in `/var/lib/sparewall/sysroot-labelled`, and later boots of it skip
   the walk, which costs a few seconds on every boot otherwise.
+- **Readiness for verified boot is a boot-time unit, not the
+  coordinator** (#526). `sparewall-verity-ready` needs `/sysroot`
+  read-write, which it gets in a mount namespace of its own, as
+  `sparewall-label-sysroot` does, and it runs unconfined. It turns
+  fs-verity on for each content object (`objects/*/*.file`) that statx
+  says lacks it, with `fsverity enable` (fsverity-utils): the workspace
+  denies unsafe code, and the ioctl would need it. The first pass
+  takes no lock: an object under `objects/` is already complete (ostree
+  writes it elsewhere and links it in), and bootc takes the sysroot's
+  lock even for `bootc status`, so holding it through minutes of work
+  stalled the coordinator's bootc jobs (and a restart of sparewalld).
+  Then it takes the sysroot's lock and the repository's, as bootc does,
+  rescans, and does what arrived or failed meanwhile. fcntl record
+  locks conflict with ostree's open file description locks. Only once an
+  object has taken fs-verity does it set `ex-integrity.fsverity` in the
+  repository's config: with that set, ostree fails every write on a
+  filesystem that can't hold it. It writes the config itself, still
+  under both locks, so no upgrade can write an object without
+  fs-verity between its last one and ostree's first; `ostree config
+  set` might wait for the repository's lock it holds. It sets it even
+  when some objects failed: that adds no object without fs-verity, and
+  it stops new ones arriving without it, while the result stays
+  `Incomplete` and the next boot retries the rest. The cost is space:
+  each new object then carries its Merkle tree (about 1/128 of its
+  size), so on a nearly full disk an update that would just have fit
+  may not. The coordinator only reads what it found, from
+  `/var/lib/sparewall/verity.json`.
 - **SELinux stays enforcing**, and confined daemons get files they may
   read: networkd's WireGuard keys are copies in `/run/systemd/network`
   (masters stay root-only under `/var/lib/sparewall`); conntrackd's

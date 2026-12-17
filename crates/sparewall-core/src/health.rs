@@ -36,8 +36,9 @@ impl Level {
 /// probe), the host's crypto policy (#499: the peer's is likely the
 /// same), a device set filled by its own device, a management-only unit
 /// (`services` is degraded only for those; a data-plane one fails), a
-/// condition only an upgrade clears (SELinux), or the peer's fault seen
-/// from here (`reach`: the peer doesn't answer). `dns-tls` gates: a node
+/// condition only an upgrade clears (SELinux) or only a rebuild does
+/// (`verified-boot`: a disk that can't hold fs-verity), or the peer's
+/// fault seen from here (`reach`: the peer doesn't answer). `dns-tls` gates: a node
 /// whose resolver can't answer is no target. Every other check, and any
 /// new one, gates.
 pub const ADVISORY: &[&str] = &[
@@ -57,6 +58,7 @@ pub const ADVISORY: &[&str] = &[
     "shaping",
     "tls",
     "upgrade",
+    "verified-boot",
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

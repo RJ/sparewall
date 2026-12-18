@@ -451,6 +451,12 @@ pub struct HelloReply {
     /// reported don't say.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
+    /// Whether the callee's disk is ready for an image that requires
+    /// fs-verity (#530): `ready`, `unsupported` or `incomplete`, as its
+    /// readiness step found at boot (#526). Releases before 0.13.0, and a
+    /// node whose step hasn't run yet, don't say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verified_boot: Option<String>,
 }
 
 /// A prefix DHCPv6 delegated, with the seconds left of its lifetimes when

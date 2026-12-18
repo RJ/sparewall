@@ -426,6 +426,7 @@ mod tests {
         Remote {
             version: version.map(str::to_string),
             digest: digest.map(str::to_string),
+            ..Remote::default()
         }
     }
 

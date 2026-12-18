@@ -1137,7 +1137,12 @@ where
                 .map(|(_, d)| d),
             &remote,
         );
-        let available = if let Some(a) = offer.available {
+        // An image this node can't boot yet isn't offered (#530): say why.
+        let own = crate::verity::local().map(|s| crate::verity::name(s.state));
+        let unready = crate::upgrade::verity_refusal(&target, &remote, &[("this node", own)]);
+        let available = if unready.is_some() {
+            false
+        } else if let Some(a) = offer.available {
             a
         } else if tracked.as_deref() == Some(target.as_str()) {
             let out = tokio::task::spawn_blocking(|| crate::upgrade::host_run(&HostOp::BootcCheck))
@@ -1159,7 +1164,7 @@ where
             available,
             version: remote.ok().and_then(|r| r.version),
             running: Some(sparewall_core::VERSION.to_string()),
-            note: offer.note,
+            note: unready.or(offer.note),
             next_window,
         })
     }

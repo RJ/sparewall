@@ -1659,6 +1659,26 @@ read](#a-generation-the-node-cannot-read)). Images from before 0.3.2 carry
 no version, so they are compared as before, by digest only, and
 `--check` says so.
 
+**Never onto a disk that can't boot it.** An image that requires
+[verified boot](#verified-boot) carries the label
+`org.sparewall.verified-boot=required`. A node whose disk isn't ready
+stops at boot on such an image, and doesn't roll back by itself.
+`sparewall upgrade` refuses it unless every node it would install the
+image on is ready: in a pair the master asks the standby, before either
+node is touched. The standby checks again before it stages. The
+refusal names each node that isn't ready, and why: a disk that needs
+[Moving to ext4](#moving-to-ext4), objects still without fs-verity, or
+a node that hasn't said (one before 0.13.0, or one whose readiness step
+hasn't finished). `--check` and the web UI don't offer the image on a
+node that isn't ready, and say why. No flag overrides this. Three
+things get around it, so avoid them on a node that isn't ready:
+
+- **Running bootc by hand.** `bootc upgrade` and `bootc switch` don't
+  check.
+- **Skipping 0.13.x.** A node on 0.12.x or earlier has no check, so
+  upgrade to 0.13.x first.
+- **A mirror that drops image labels.** It hides the label.
+
 On a standalone node this stages the image and reboots (one reboot of
 downtime). In a pair the master runs it, whichever node you start it on:
 
@@ -1839,10 +1859,13 @@ object ostree keeps for the image has it. At every boot,
 The `verified-boot` health check says which. It's ok once the node is
 ready. It's degraded on a disk that can't be made ready, with a pointer
 to [Moving to ext4](#moving-to-ext4), and degraded with the reason
-while the step hasn't finished. The step tries again at the next boot,
-or now with `sudo systemctl start sparewall-verity-ready`. The check
-is advisory: it doesn't move the gateway addresses or hold back an
-upgrade. `/var/lib/sparewall/verity.json` has the counts.
+if the step couldn't finish. While the step still runs, it's ok and
+says it's checking. The step tries again at the next boot, or now with
+`sudo systemctl start sparewall-verity-ready`. The check is advisory:
+it doesn't move the gateway addresses. Nor does it hold back an
+upgrade, except to an image that requires verified boot ([Never onto a
+disk that can't boot it](#upgrades)). `/var/lib/sparewall/verity.json`
+has the counts.
 
 ### Moving to ext4
 
@@ -1864,9 +1887,10 @@ with the `verity` feature.
   is down for the reinstall.
 
 There's no hurry until the release that requires verified boot. An XFS
-node upgrades to and runs 0.13.0 as before, and that release's
-`sparewall upgrade` will refuse to install its image on a node that
-isn't ready.
+node upgrades to and runs 0.13.x as before. From 0.13.0 on, `sparewall
+upgrade` refuses an image that requires verified boot on a node that
+isn't ready, so that release waits until the node is rebuilt. Don't
+move such a node to it with `bootc` by hand.
 
 ## SELinux
 

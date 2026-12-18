@@ -881,9 +881,11 @@ echo "second run: ${took}s"
 
 log "verified boot: an image that requires fs-verity boots verified (#327)"
 # As #327's image will: composefs with verity required, in prepare-root's
-# config and in the initramfs that reads it. The image names a dracut
-# module for clevis, which it doesn't install (#328).
+# config and in the initramfs that reads it, and the label sparewall
+# upgrade checks (#530). The image names a dracut module for clevis,
+# which it doesn't install (#328).
 printf '%s\n' "FROM $IMAGE" \
+    'LABEL org.sparewall.verified-boot=required' \
     'RUN sed -i "s/^enabled = yes$/enabled = verity/" /usr/lib/ostree/prepare-root.conf \' \
     '    && grep -qx "enabled = verity" /usr/lib/ostree/prepare-root.conf \' \
     '    && kver=$(ls /usr/lib/modules) \' \
@@ -901,17 +903,41 @@ sudo podman push -q --tls-verify=false localhost/sparewall:verity docker://127.0
 printf '[[registry]]\nlocation = "10.0.2.2:5000"\ninsecure = true\n' \
     | vm 'sudo tee /etc/containers/registries.conf.d/50-test.conf >/dev/null'
 vm 'sudo jq ".transports.docker[\"10.0.2.2:5000\"] = [{\"type\": \"insecureAcceptAnything\"}]" /etc/containers/policy.json > /tmp/policy.json && sudo install -m 0644 /tmp/policy.json /etc/containers/policy.json'
-vm 'sudo bootc switch 10.0.2.2:5000/sparewall:verity' | tail -3
-# ostree turned fs-verity on for what it just wrote. A node that wasn't
-# ready would stop in the initramfs at the next boot, with no rollback
-# (#328).
-n=$(lacking)
-[ "$n" = 0 ] || fail "$n objects lack fs-verity after the switch"
-vm 'sudo systemctl reboot' || true
-sleep 15
+VERITY_IMAGE=10.0.2.2:5000/sparewall:verity
+
+log "sparewall upgrade refuses it on a node that isn't ready (#530)"
+# As an XFS node's readiness step reports, until the next run rewrites it.
+vm 'sudo cp -p /var/lib/sparewall/verity.json /var/lib/sparewall/verity.json.real && sudo jq ".state = \"unsupported\" | .reason = \"the root filesystem is xfs, which has no fs-verity\"" /var/lib/sparewall/verity.json.real | sudo tee /var/lib/sparewall/verity.json >/dev/null'
+check=$(vm "sudo sparewall upgrade --check --image $VERITY_IMAGE" 2>&1) || true
+grep -q "requires fs-verity" <<<"$check" || fail "upgrade --check offers it on a node that isn't ready: $check"
+if out=$(vm "sudo sparewall upgrade --image $VERITY_IMAGE" 2>&1); then
+    fail "sparewall upgrade went ahead on a node that isn't ready: $out"
+fi
+grep -q "rebuild it from 0.13.0" <<<"$out" || fail "the refusal doesn't say to rebuild: $out"
+vm 'sudo bootc status --format=json' | jq -e '.status.staged == null' >/dev/null \
+    || fail "the refused image was staged"
+vm 'sudo mv /var/lib/sparewall/verity.json.real /var/lib/sparewall/verity.json'
+
+log "sparewall upgrade installs it on a node that is ready"
+boot_id=$(vm 'cat /proc/sys/kernel/random/boot_id')
+# The command follows the upgrade until the node reboots, which drops
+# the session: keepalives notice, and the timeout bounds the rest.
+timeout 1800 "${SSH[0]}" -o ServerAliveInterval=10 -o ServerAliveCountMax=6 "${SSH[@]:1}" \
+    "sudo sparewall upgrade --image $VERITY_IMAGE" | tail -3 || true
+rebooted() { local b; b=$(vm 'cat /proc/sys/kernel/random/boot_id' 2>/dev/null) && [ -n "$b" ] && [ "$b" != "$boot_id" ]; }
+deadline=$((SECONDS + 900))
+until rebooted; do
+    [ $SECONDS -lt $deadline ] || fail "the node did not reboot into the verity image"
+    sleep 10
+done
 wait_ssh 600
 vm 'systemctl is-system-running --wait' || vm 'systemctl --failed --no-legend'
 vm 'grep -qx "enabled = verity" /usr/lib/ostree/prepare-root.conf' || fail "the node did not boot the verity image"
+# ostree turned fs-verity on for what the upgrade wrote. A node that
+# wasn't ready would have stopped in the initramfs, with no rollback
+# (#328).
+n=$(lacking)
+[ "$n" = 0 ] || fail "$n objects lack fs-verity after the upgrade"
 # composefs's overlay over the objects, refusing any without fs-verity.
 root=$(vm 'findmnt -no FSTYPE,OPTIONS /')
 [[ $root == overlay*verity=require* ]] \

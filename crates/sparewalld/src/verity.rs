@@ -16,7 +16,7 @@ pub const CHECK: &str = "verified-boot";
 /// Read this often: the step finishes some seconds into a node's first
 /// boot.
 const ROUND: Duration = Duration::from_secs(15);
-const DOCS: &str =
+pub const DOCS: &str =
     "https://github.com/sparewall/sparewall/blob/main/docs/operations.md#moving-to-ext4";
 
 /// `running`: no result yet, but the step is still at work (a first
@@ -68,10 +68,30 @@ pub fn assess(s: Option<&Status>, running: bool) -> Check {
     }
 }
 
-fn current(path: &Path, running: impl FnOnce() -> bool) -> Check {
-    let s = std::fs::read(path)
+/// What the readiness step found, if it has written anything.
+fn read(path: &Path) -> Option<Status> {
+    std::fs::read(path)
         .ok()
-        .and_then(|b| serde_json::from_slice::<Status>(&b).ok());
+        .and_then(|b| serde_json::from_slice::<Status>(&b).ok())
+}
+
+/// This node's readiness, as the upgrade check and the peer's hello read
+/// it (#530).
+pub fn local() -> Option<Status> {
+    read(Path::new(PATH))
+}
+
+/// A state as the peer protocol names it.
+pub fn name(s: State) -> &'static str {
+    match s {
+        State::Ready => "ready",
+        State::Unsupported => "unsupported",
+        State::Incomplete => "incomplete",
+    }
+}
+
+fn current(path: &Path, running: impl FnOnce() -> bool) -> Check {
+    let s = read(path);
     // Asked only without a result: one from an earlier boot stands while
     // the step runs again.
     let running = s.is_none() && running();

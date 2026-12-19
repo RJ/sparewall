@@ -278,6 +278,44 @@ async fn ticker(core: Core, events: broadcast::Sender<Value>) {
     }
 }
 
+/// Bind the running generation's HTTPS addresses and hand the coordinator
+/// the callback that rebinds them on activation. A failed bind (an address
+/// in use, say) is retried with backoff: the coordinator doesn't keep a
+/// callback that failed, so a later apply that leaves the addresses alone
+/// wouldn't try again, and one that changes them is picked up here.
+async fn attach_https(core: Core, sockets: listeners::Listeners, endpoint: String) {
+    let runtime = tokio::runtime::Handle::current();
+    let mut wait = Duration::from_secs(5);
+    loop {
+        let (core, sockets, endpoint, runtime) = (
+            core.clone(),
+            sockets.clone(),
+            endpoint.clone(),
+            runtime.clone(),
+        );
+        let attached = tokio::task::spawn_blocking(move || {
+            let bind = move |ips: Option<&[std::net::IpAddr]>| {
+                let _guard = runtime.enter();
+                sockets
+                    .configure(&endpoint, ips)
+                    .map_err(|e| sparewall_core::Error::Apply(format!("HTTPS: {e}")))?;
+                tracing::info!(%endpoint, ?ips, "serving HTTPS");
+                Ok(())
+            };
+            core.lock().unwrap().attach_https(Box::new(bind))
+        })
+        .await;
+        let e = match attached {
+            Ok(Ok(())) => return,
+            Ok(Err(e)) => e.to_string(),
+            Err(e) => e.to_string(),
+        };
+        tracing::error!(error = %e, retry = ?wait, "health endpoints unavailable");
+        tokio::time::sleep(wait).await;
+        wait = (wait * 2).min(Duration::from_secs(60));
+    }
+}
+
 fn main() -> std::process::ExitCode {
     init_logging();
     let args = Args::parse();
@@ -453,19 +491,7 @@ fn run(args: Args) -> Result<(), String> {
                 let _ = http::FINGERPRINT.set(cert.fingerprint());
                 let tls = Arc::new(http::Tls::new(&cert)?);
                 let l = listeners::Listeners::default();
-                let sockets = l.clone();
-                let endpoint = args.https.clone();
-                let runtime = tokio::runtime::Handle::current();
-                let bind = move |ips: Option<&[std::net::IpAddr]>| {
-                    let _guard = runtime.enter();
-                    sockets.configure(&endpoint, ips)
-                        .map_err(|e| sparewall_core::Error::Apply(format!("HTTPS: {e}")))?;
-                    tracing::info!(%endpoint, ?ips, "serving HTTPS");
-                    Ok(())
-                };
-                if let Err(e) = core.lock().unwrap().attach_https(Box::new(bind)) {
-                    tracing::error!(error = %e, "health endpoints unavailable");
-                }
+                tokio::spawn(attach_https(core.clone(), l.clone(), args.https.clone()));
                 Ok::<_, String>((l, tls))
             };
             match setup.await {

@@ -916,6 +916,40 @@ fn failed_https_bind_undoes_the_generation() {
 }
 
 #[test]
+fn a_failed_https_attach_is_not_kept() {
+    use std::sync::{Arc, Mutex};
+    let mut t = setup();
+    t.c.apply(example(), &opts(0, None)).unwrap();
+    let calls = Arc::new(Mutex::new(vec![]));
+    let log = calls.clone();
+    let err =
+        t.c.attach_https(Box::new(move |ips| {
+            log.lock().unwrap().push(ips.map(<[_]>::to_vec));
+            Err(Error::Apply("address busy".into()))
+        }))
+        .unwrap_err();
+    assert!(err.to_string().contains("address busy"), "{err}");
+    // Nothing is attached, so the activation doesn't bind.
+    t.c.merge(
+        &json!({"management":{"listen":{"https":["mgmt"]}}}),
+        &opts(1, None),
+    )
+    .unwrap();
+    assert_eq!(calls.lock().unwrap().len(), 1);
+    // sparewalld's retry binds what is live by then.
+    let log = calls.clone();
+    t.c.attach_https(Box::new(move |ips| {
+        log.lock().unwrap().push(ips.map(<[_]>::to_vec));
+        Ok(())
+    }))
+    .unwrap();
+    assert_eq!(
+        *calls.lock().unwrap(),
+        vec![None, Some(vec!["10.0.99.2".parse().unwrap()])]
+    );
+}
+
+#[test]
 fn ssh_password_opt_in_reloads_sshd() {
     use sparewall_render::Subsystem;
     let mut t = setup();

@@ -35,6 +35,13 @@ fn bind(addr: SocketAddr) -> io::Result<TcpListener> {
     TcpListener::from_std(s.into())
 }
 
+/// The errors for an IPv6 socket on a host with IPv6 turned off: no ::1 on
+/// lo (`disable_ipv6`), or no IPv6 at all (`ipv6.disable=1`).
+fn no_ipv6(e: &io::Error) -> bool {
+    e.kind() == io::ErrorKind::AddrNotAvailable
+        || e.raw_os_error() == Some(rustix::io::Errno::AFNOSUPPORT.raw_os_error())
+}
+
 impl Listeners {
     pub(crate) fn configure(&self, endpoint: &str, ips: Option<&[IpAddr]>) -> io::Result<()> {
         let mut state = self.0.lock().unwrap();
@@ -54,9 +61,13 @@ impl Listeners {
                     IpAddr::V4(Ipv4Addr::LOCALHOST),
                     IpAddr::V6(Ipv6Addr::LOCALHOST),
                 ])
-                .map(|ip| {
+                .filter_map(|ip| {
                     let addr = SocketAddr::new(ip, endpoint.port());
-                    bind(addr).map_err(|e| io::Error::other(format!("{addr}: {e}")))
+                    match bind(addr) {
+                        // A host with IPv6 turned off has no ::1 to bind.
+                        Err(e) if ip == Ipv6Addr::LOCALHOST && no_ipv6(&e) => None,
+                        r => Some(r.map_err(|e| io::Error::other(format!("{addr}: {e}")))),
+                    }
                 })
                 .collect::<io::Result<Vec<_>>>()?
         } else {
@@ -143,7 +154,10 @@ mod tests {
             IpAddr::V4(Ipv4Addr::LOCALHOST),
             IpAddr::V6(Ipv6Addr::LOCALHOST),
         ] {
-            let _client = TcpStream::connect((ip, port)).await.unwrap();
+            let Ok(_client) = TcpStream::connect((ip, port)).await else {
+                assert!(ip.is_ipv6() && !ipv6_loopback(), "{ip}");
+                continue;
+            };
             assert_eq!(
                 listeners
                     .accept()
@@ -158,6 +172,18 @@ mod tests {
         }
         listeners.configure(&endpoint, None).unwrap();
         TcpStream::connect(other).await.unwrap();
+    }
+
+    fn ipv6_loopback() -> bool {
+        std::net::TcpListener::bind((Ipv6Addr::LOCALHOST, 0)).is_ok()
+    }
+
+    #[test]
+    fn ipv6_turned_off_is_recognised() {
+        if let Err(e) = std::net::TcpListener::bind((Ipv6Addr::LOCALHOST, 0)) {
+            assert!(no_ipv6(&e), "{e}");
+        }
+        assert!(!no_ipv6(&io::Error::from(io::ErrorKind::AddrInUse)));
     }
 
     #[tokio::test]

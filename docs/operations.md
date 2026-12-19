@@ -185,7 +185,7 @@ Each supplied list must be nonempty, include the management network and
 name only networks with static IPv4 addresses for every node and either
 static IPv6 or no IPv6. The sockets use this node's own addresses, never
 floating VIPs, extra VIPs or link-local addresses. Both loopbacks remain
-available for local clients. On a pair, use each node's own IPv4 address,
+available for local clients (`::1` only where IPv6 is turned on). On a pair, use each node's own IPv4 address,
 not the gateway or an IPv6 link-local address. Omit a service to keep its
 normal binding. Bootstrap is unchanged.
 
@@ -199,6 +199,13 @@ with a listener list, not a fixed address. `--https off` still disables it.
 Apply with a confirm window. Open a **new** SSH session to the node's
 management address and check HTTPS before confirming. An existing session
 can survive removal of the address on which it was accepted.
+
+An apply whose HTTPS addresses can't be bound fails and is undone. When
+sparewalld starts and can't bind them (another program has the port, say),
+it logs `health endpoints unavailable` and tries again, first after 5
+seconds and then up to once a minute, binding whatever is live by then. It
+never falls back to listening on every address. Until it succeeds, nothing
+answers on HTTPS, loopback included.
 
 ### Your SSH client
 

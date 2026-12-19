@@ -412,13 +412,16 @@ impl<S: System> Coordinator<S> {
         self.unreadable.iter().map(|(id, e)| (*id, e.as_str()))
     }
 
-    /// Attach the daemon's in-process listener after boot, including the
-    /// running generation. Subsequent changes participate in activation and undo.
+    /// Attach the daemon's in-process listener after boot, binding the
+    /// running generation's addresses. Subsequent changes participate in
+    /// activation and undo. A listener that fails to bind isn't kept: an
+    /// activation only calls it when the addresses change, so it would
+    /// never be tried again. The caller retries instead.
     pub fn attach_https(&mut self, listener: Box<HttpsListener>) -> Result<(), Error> {
         let rendered = self.rendered_for(self.live_id(&self.store.state()?))?;
-        let result = listener(rendered.meta.https_addresses.as_deref());
+        listener(rendered.meta.https_addresses.as_deref())?;
         self.https_listener = Some(listener);
-        result
+        Ok(())
     }
 
     pub fn node(&self) -> &str {

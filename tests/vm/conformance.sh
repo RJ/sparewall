@@ -512,6 +512,21 @@ full_audit() { # run-command node-name
     $1 'sudo semodule -DB' || fail "$2: cannot disable dontaudit rules"
 }
 
+# The root filesystem, as new installs make it (#525): ext4 with the
+# verity feature, holding the ostree repository, for verified boot
+# (#327). $1 runs a command on a node.
+verity_fs() { # run-command node-name
+    local src fs features
+    read -r fs src < <($1 'findmnt -no FSTYPE,SOURCE /sysroot') || true
+    [ "$fs" = ext4 ] || fail "$2: the root filesystem is ${fs:-unknown}, not ext4"
+    features=$($1 "sudo dumpe2fs -h $src 2>/dev/null" | sed -n 's/^Filesystem features: *//p')
+    [[ " $features " == *" verity "* ]] \
+        || fail "$2: $src has no verity feature (features: $features)"
+    [ "$($1 'findmnt -no TARGET -T /sysroot/ostree/repo')" = /sysroot ] \
+        || fail "$2: the ostree repository is not on the root filesystem"
+    echo "$2: root on $src, ext4 with verity"
+}
+
 # The coordinator's SELinux domain and its denials, for the job summary:
 # what sparewalld_t and the daemons it configures were denied, and what
 # any domain was denied on the coordinator's types (all enforcing, so

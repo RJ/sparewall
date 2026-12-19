@@ -1312,6 +1312,37 @@ fn hosts_by_suffix_follow_a_delegated_prefix() {
     );
 }
 
+#[test]
+fn resolved_sets_are_empty_and_preserved() {
+    let mut v = sparewall_config::to_value(&example("pair.yaml"));
+    sparewall_config::merge_patch(
+        &mut v,
+        &serde_json::json!({
+            "objects": {
+                "cdn": {"type": "ipv4", "resolved": {"names": ["cdn.example.org"]}},
+                "cdn6": {"type": "ipv6", "resolved": {"names": ["cdn.example.org"]}}
+            },
+            "policy": {"users->wan": {"rules": {
+                "cdn": {"order": 100, "dst": ["@cdn", "@cdn6"], "action": "reject"}
+            }}}
+        }),
+    );
+    let doc = sparewall_config::from_value(v).unwrap();
+    let errs = validate::errors(&validate(&doc));
+    assert!(errs.is_empty(), "{errs:#?}");
+    let r = render(&doc, "fw1").unwrap();
+    let script = &r.files[&format!("nftables/{}", nft::SCRIPT)];
+    for (name, ty, family) in [("cdn", "ipv4_addr", "ip"), ("cdn6", "ipv6_addr", "ip6")] {
+        assert!(script.contains(&format!(
+            "\tset {name} {{\n\t\ttype {ty}\n\t\tflags interval\n\t\tauto-merge\n\t}}\n"
+        )));
+        assert!(script.contains(&format!("{family} daddr @{name} ")));
+        assert!(r.meta.preserved_sets.iter().any(|s| s == name));
+        assert!(!r.meta.set_links.contains_key(name));
+    }
+    assert_nft_ok(&r);
+}
+
 /// Management over IPv6 (#246): the anti-lockout rule takes each family
 /// management.sources names, or both when it names none.
 #[test]

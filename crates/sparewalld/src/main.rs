@@ -31,6 +31,7 @@ mod peer;
 mod qos_metrics;
 mod reach;
 mod remote;
+mod resolved;
 mod rosenpass;
 mod rules;
 mod schedule;
@@ -44,6 +45,8 @@ mod tunnels;
 mod update;
 mod upgrade;
 mod varlink;
+mod verity;
+mod verity_status;
 mod vrrp;
 mod withdrawn;
 
@@ -575,6 +578,13 @@ fn run(args: Args) -> Result<(), String> {
                     .await
             } => Ok(()),
             () = async {
+                // A fake system has no ruleset to load answers into.
+                if args.fake_system {
+                    std::future::pending::<()>().await
+                }
+                resolved::resolved_loop(core.clone(), tx.clone(), args.state.clone()).await
+            } => Ok(()),
+            () = async {
                 // A fake system has no sync tunnel to key.
                 if args.fake_system {
                     std::future::pending::<()>().await
@@ -615,6 +625,13 @@ fn run(args: Args) -> Result<(), String> {
                     std::future::pending::<()>().await
                 }
                 crypto_policy::crypto_policy_loop(core.clone(), tx.clone()).await
+            } => Ok(()),
+            () = async {
+                // A fake system has no ostree repository.
+                if args.fake_system {
+                    std::future::pending::<()>().await
+                }
+                verity::verity_loop(core.clone(), tx.clone()).await
             } => Ok(()),
             () = scheduled::schedules_loop(core.clone(), tx.clone()) => Ok(()),
             () = shaping::shaping_loop(core.clone(), tx.clone()) => Ok(()),

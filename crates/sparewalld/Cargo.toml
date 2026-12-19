@@ -23,7 +23,7 @@ ipnet = "2.12.2"
 jiff = "1.0.0"
 listenfd = "1.0.2"
 rcgen = { version = "0.14.10", default-features = false, features = ["aws_lc_rs", "pem"] }
-rustix = { version = "1.1.5", features = ["net"] }
+rustix = { version = "1.1.5", features = ["fs", "net"] }
 rustls = { version = "0.23.45", default-features = false, features = ["aws-lc-rs", "std", "tls12", "logging"] }
 rustls-native-certs = "0.8.5"
 sd-notify = "0.5.0"

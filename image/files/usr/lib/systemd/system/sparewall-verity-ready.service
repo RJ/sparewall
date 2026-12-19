@@ -1,0 +1,27 @@
+[Unit]
+Description=Sparewall: make the node ready for verified boot
+Documentation=https://github.com/sparewall/sparewall/blob/main/docs/operations.md#verified-boot
+# fs-verity on every ostree object, and ostree told to turn it on for
+# what it writes, on a root filesystem that can hold it (#526); an image
+# that requires it boots only then (#327). On XFS it only says so. Once
+# a node is ready, later boots only scan. It waits for an upgrade that
+# holds the repository's locks, and never fails the boot: what it found
+# is in /var/lib/sparewall/verity.json, for the verified-boot health
+# check.
+RequiresMountsFor=/sysroot /var/lib/sparewall
+After=local-fs.target systemd-tmpfiles-setup.service
+
+[Service]
+Type=oneshot
+# A mount namespace of its own, where it remounts /sysroot read-write
+# without changing the system's mount.
+PrivateMounts=yes
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
+# It reads fsverity's errors, in English.
+Environment=LC_ALL=C
+ExecStart=/usr/libexec/sparewall/verity-ready
+
+[Install]
+WantedBy=multi-user.target

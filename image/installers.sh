@@ -38,7 +38,7 @@ bib() { # [config.toml] -- bootc-image-builder arguments
         -v "$OUT/build:/output" \
         -v /var/lib/containers/storage:/var/lib/containers/storage \
         ${config:+-v "$config:/config.toml:ro"} \
-        "$BIB" "$@" --rootfs xfs "$IMAGE"
+        "$BIB" "$@" --rootfs ext4 "$IMAGE"
 }
 bib '' -- --type qcow2 --type raw
 # The kickstart is for the installer only, so the ISO is a separate build.

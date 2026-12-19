@@ -453,6 +453,7 @@ mod tests {
             schema: None,
             delegated: vec![],
             version: None,
+            verified_boot: None,
         };
         change(&mut h);
         FakePeer {

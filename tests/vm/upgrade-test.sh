@@ -61,7 +61,13 @@ cleanup() {
 trap cleanup EXIT
 
 version_is() { [ "$(at "$1" 'sparewall --version' </dev/null)" = "sparewall $2" ]; }
-healthy() { [ "$(level "$1")" = ok ]; }
+# A node installed from release media before 0.13.0 is on XFS, which
+# can't hold fs-verity: from 0.13.0 on, verified-boot says so (#526),
+# degraded, and nothing else may be.
+healthy() {
+    status "$1" | jq -e '.health.level == "ok"
+        or ([.health.checks[] | select(.level != "ok") | .name] == ["verified-boot"])' >/dev/null
+}
 # A release before 0.3.0 reports its own SELinux denials (#159) until they
 # are acknowledged: that, and only that, is acknowledged.
 settle_health() { # node
@@ -226,6 +232,32 @@ TOML
     at "$n" 'sudo jq -c ".transports.docker | keys" /etc/containers/policy.json'
 done
 
+# Readiness for verified boot (#526), by the node's root filesystem: on
+# XFS, health says to rebuild and the repository is left as it was; on
+# ext4, it is ready.
+vb_check() { status "$1" | jq -r '.health.checks[] | select(.name == "verified-boot") | .level + ": " + .message'; }
+vb_checked() { local v; v=$(vb_check "$1"); [ -n "$v" ] && [[ $v != *"not checked yet"* && $v != *"checking:"* ]]; }
+verified_boot() { # node
+    local fs vb asks
+    fs=$(at "$1" 'findmnt -no FSTYPE /sysroot')
+    wait_for 180 "$1's readiness step to finish" vb_checked "$1"
+    vb=$(vb_check "$1")
+    asks=$(at "$1" 'sudo ostree config --repo=/sysroot/ostree/repo get ex-integrity.fsverity 2>/dev/null || true')
+    case $fs in
+    xfs)
+        [[ $vb == "degraded: this node's disk can't support verified boot (the root filesystem is xfs"*"rebuild it from"* ]] \
+            || fail "$1 (XFS): verified-boot does not say to rebuild: $vb"
+        [ -z "$asks" ] || fail "$1 (XFS): the repository was told to use fs-verity ($asks)"
+        ;;
+    ext4)
+        [[ $vb == "ok: ready: ext4"* ]] || fail "$1 (ext4): verified-boot is not ready: $vb"
+        [ "$asks" = true ] || fail "$1 (ext4): the repository does not ask for fs-verity ($asks)"
+        ;;
+    *) fail "$1: unexpected root filesystem $fs" ;;
+    esac
+    echo "$1 ($fs): $vb"
+}
+
 log "$FROM's sparewall upgrade, to $CANDIDATE"
 # The command follows the upgrade until its own node reboots, which may
 # cut the session: the outcome is checked on the nodes.
@@ -247,6 +279,7 @@ for n in $NODES; do
     at "$n" 'sudo bootc status --format=json' | jq -e --arg i "$NEXT" '.status.booted.image.image.image == $i' >/dev/null \
         || fail "$n does not run $NEXT"
     carried_over "$n"
+    verified_boot "$n"
 done
 # Each node has a machine ID of its own, whatever the release it came from
 # shipped (0.3.2's media gave every install the same one, #196).

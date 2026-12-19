@@ -240,6 +240,7 @@ impl PeerInterface {
                 schema: Some(i64::from(sparewall_config::SCHEMA_VERSION)),
                 delegated,
                 version: Some(sparewall_core::VERSION.to_string()),
+                verified_boot: crate::verity::local().map(|s| crate::verity::name(s.state).into()),
             }))
         })
         .await
@@ -383,6 +384,28 @@ impl PeerInterface {
                 .clone()
         };
         standby_only(role().as_deref(), None).map_err(|message| PeerError::Rejected { message })?;
+        // The master asked first (#530), but a node that isn't ready
+        // checks for itself: one that deploys an image requiring fs-verity
+        // doesn't boot. A ready node, the common case, asks no registry.
+        let me = image.clone();
+        let refusal = tokio::task::spawn_blocking(move || {
+            let own = crate::verity::local().map(|s| crate::verity::name(s.state));
+            if crate::upgrade::unready("this node", own).is_none() {
+                // Ready: any image will do.
+                None
+            } else {
+                // Not ready: refused only if the image requires fs-verity.
+                let remote = crate::upgrade::inspect(&me);
+                crate::upgrade::verity_refusal(&me, &remote, &[("this node", own)])
+            }
+        })
+        .await
+        .map_err(|e| PeerError::Rejected {
+            message: e.to_string(),
+        })?;
+        if let Some(message) = refusal {
+            return Err(PeerError::Rejected { message });
+        }
         let staged = tokio::task::spawn_blocking(move || HostUpgrade.stage(&image))
             .await
             .map_err(|e| PeerError::Rejected {

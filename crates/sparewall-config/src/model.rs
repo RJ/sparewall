@@ -669,6 +669,11 @@ pub struct Object {
     /// node's own, or the network's prefix.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dynamic: Option<DynamicSource>,
+    /// Fill this set from DNS instead of static elements or a network.
+    /// IPv4 objects use A records, IPv6 objects use AAAA records.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("x-since" = 12))]
+    pub resolved: Option<Resolved>,
     /// `ipv6`: hosts in a network's IPv6 prefix, by the network and their
     /// suffix, the address's last 64 bits (`users: ["::20"]`). They follow
     /// the prefix, so a rule for a host survives the ISP renumbering a
@@ -766,6 +771,34 @@ pub enum DynamicKind {
     #[default]
     Address,
     Prefix,
+}
+
+/// Host names resolved periodically by each node.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Resolved {
+    /// Exact host names, such as `cdn.example.org`. Wildcards are not supported.
+    pub names: Vec<String>,
+    /// How often to look up the names (default `1h`, minimum `5m`).
+    /// Addresses do not expire between refreshes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refresh: Option<String>,
+}
+
+/// Minimum interval between scheduled DNS lookups.
+pub const MIN_RESOLVED_REFRESH_SECS: u64 = 5 * 60;
+
+/// Bound the kernel set regardless of how many addresses DNS returns.
+pub const MAX_RESOLVED_ENTRIES: usize = 4096;
+
+impl Resolved {
+    /// `refresh` in seconds (`1h` by default).
+    pub fn refresh_secs(&self) -> u64 {
+        self.refresh
+            .as_deref()
+            .and_then(crate::filters::duration_secs)
+            .unwrap_or(3600)
+    }
 }
 
 /// Policy for traffic from one zone to another.

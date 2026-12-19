@@ -33,6 +33,8 @@ management (and in a pair, sync) on networks of their own, is the
   rest is the container images (0.25 to 0.8 GB), the journal, and the
   local Prometheus's data, up to `metrics.retention_size` (1 GB by
   default).
+  The root filesystem is ext4 with fs-verity support, for verified
+  boot. Nodes installed before 0.13.0 have XFS, and keep working.
 - **Network ports:** any NIC the Fedora kernel supports. The layouts
   are one port carrying every network as tagged VLANs; two ports, WAN
   and LAN, with no VLANs; and LACP or active-backup bonds. A pair needs
@@ -99,7 +101,7 @@ sudo podman pull ghcr.io/sparewall/sparewall:testing
 sudo podman run --rm --privileged --security-opt label=type:unconfined_t \
   -v ./output:/output -v /var/lib/containers/storage:/var/lib/containers/storage \
   quay.io/centos-bootc/bootc-image-builder:latest \
-  --type qcow2 --rootfs xfs ghcr.io/sparewall/sparewall:testing
+  --type qcow2 --rootfs ext4 ghcr.io/sparewall/sparewall:testing
 ```
 
 Use `--type raw` for a USB stick or `--type anaconda-iso` for an installer.

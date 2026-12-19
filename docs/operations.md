@@ -80,7 +80,7 @@ back to one of them keeps its configuration.
 | 9 | `devices` | 0.10.0 |
 | 10 | `timezone`, `schedules`; `cake`'s `upload`, `download`, `overhead`, `fairness` and `diffserv`; a rule's `schedule` and `priority`; a device's `cap` and a network's `device_cap` | 0.11.0 |
 | 11 | `cluster.sync_post_quantum` | 0.12.0 |
-| 12 | `management.listen` | unreleased |
+| 12 | `objects.<name>.resolved`; `management.listen` | the next release |
 
 In a pair, a change, rollback included, that needs a newer revision than
 the peer reads is refused until the peer is upgraded: each node reports
@@ -854,6 +854,30 @@ policy:
 - **The log:** sparewalld logs each start and end (`sparewall logs -u sparewalld -g schedule`).
 - **How:** sparewalld opens and shuts each scheduled rule's place in the ruleset at each start and end, in one small transaction, and right after every apply. Nothing else in the ruleset changes. nftables' own time matches aren't used: in the kernel they compare the hour in UTC and the weekday in a fixed offset, so they'd be wrong around midnight and after every clock change.
 
+## Objects that follow host names
+
+Use `resolved` instead of `elements`, `suffixes` or `dynamic` to match
+addresses that change. List exact host names, not wildcards:
+
+```yaml
+objects:
+  updates:
+    type: ipv4
+    resolved:
+      names: [updates.example.org, cdn.example.org]
+      refresh: 20m
+policy:
+  users->wan:
+    action: drop
+    rules:
+      updates: { order: 100, proto: tcp, dport: 443, dst: "@updates", action: accept }
+```
+
+- **Address family:** `ipv4` asks for A records and `ipv6` for AAAA. To match both, define a second object with `type: ipv6` and use `dst: ["@updates", "@updates6"]`.
+- **Scope:** rules match IP addresses, not host names. Other services on the same address match too. A client may get a different address, even from the same resolver. Each node asks its local Unbound when enabled, otherwise its system resolver. A pair's answers can differ.
+- **Refresh:** each node looks up the names every `refresh` (default `1h`, minimum `5m`). DNS TTLs do not expire entries in the firewall. A failed or empty lookup keeps that host's last addresses and retries after 15 minutes or `refresh`, whichever is shorter. Other hosts still update. The node restores cached answers on restart. Until the first successful lookup, a host contributes no addresses, so a rule for it may not match.
+- **Health:** `resolved` reports failed lookups and loads, and sets cut to the limit of 4096 addresses per object.
+
 ## IP blocklists
 
 The firewall can drop traffic from, or to, the addresses on published blocklists, before any policy sees it:
@@ -1220,7 +1244,7 @@ running system, each repeated on every health request:
 | --- | --- | --- |
 | `generation` | A configuration is applied: degraded in bootstrap mode, failed when the active generation cannot be read ([above](#a-generation-the-node-cannot-read)) | |
 | `applied` | The last activation of the desired generation succeeded, and the live firewall still matches it | Anything the other checks do not |
-| `nft` | The live `inet sparewall` table matches, rule for rule, what was loaded for the generation: chains with their hooks and policies, every rule, static set elements. What traffic changes (counters, quota use, `last` timestamps, element timeouts), handles, and the sets networkd fills at runtime are excluded. If the table cannot be read back right after a load, the node fails this check until the next reload | Tables other software owns |
+| `nft` | The live `inet sparewall` table matches, rule for rule, what was loaded for the generation: chains with their hooks and policies, every rule, static set elements. What traffic changes (counters, quota use, `last` timestamps, element timeouts), handles, and the sets filled at runtime (networkd's, and `objects.<name>.resolved`) are excluded. If the table cannot be read back right after a load, the node fails this check until the next reload | Tables other software owns |
 | `links` | Every interface that carries traffic exists and is up (failed otherwise, so VRRP moves the gateway addresses). A trunk shared by the sync VLAN and service networks counts as carrying traffic | Addresses, routes or bond membership on them |
 | `replication` | Every replication-only interface (the sync network, and a port carrying nothing else) exists and is up. Losing one is **degraded**, never failed: traffic still flows, so the gateway addresses stay where they are while the pair stops replicating | |
 | `services` | Every provider unit the generation needs (Kea, Unbound, keepalived, conntrackd, ulogd, journal-upload or rsyslog, Prometheus, Rosenpass) is active in systemd. A management service down (the web UI, Prometheus, Rosenpass) is degraded, not failed | That a daemon still runs the files installed for it; those passed the daemon's own config test before they were installed |
@@ -1231,6 +1255,7 @@ running system, each repeated on every health request:
 | `dns-filters` | Each list a DNS filter names has been fetched within three times its `refresh`, once a fetch has been tried, and no view holds more than a million names. Degraded, never failed: DNS still answers, with the last copy of a list or without it | That a list holds what its publisher means it to |
 | `ntp-nts` | With `ntp.nts`, at least one server is sending authenticated time: its last response authenticated, and it has sent valid ones (`chronyc ntpdata`). Asked every 5 minutes and after each change. Degraded, never failed | That the server's time is right |
 | `blocklists` | With `blocklists`, each list has been fetched within three times its `refresh` (once a fetch has been tried), and none was cut at the limit of 250,000 entries. Degraded, never failed: the last copy, or none, still applies | That a list holds what its publisher means |
+| `resolved` | Each configured name returned addresses of the requested family, none were cut at 4096 per object and the set loaded. Degraded, never failed | That clients received the same addresses |
 | `devices` | With `devices`, no device's set is full: one is, at 16 learned IPv4 or 64 IPv6 addresses, and the device's rules miss what it sends from beyond them. Checked each minute. A set that can't be read is noted, not degraded. Degraded, never failed | That a device's MAC is still its own (a phone's random MAC can change: the Devices page shows it) |
 | `dhcp` | On a pair with DHCP HA, Kea's HA state is hot-standby. Degraded while this node serves the whole pool (its peer gone on every network), after Kea's HA terminated (the nodes' clocks too far apart), or while Kea has waited or synced for five minutes | That clients get leases: probe from a client network |
 | `dns-tls` | With `dns.tls_forwarders`, at least one forwarder address answers a query over TLS, its certificate verified against its name, as the resolver asks it; each that doesn't is named, with why. Asked every 5 minutes and after each change. Degraded, never failed | That the forwarder's answers are right |
@@ -1238,6 +1263,7 @@ running system, each repeated on every health request:
 | `ddns` | On the node that updates them (standalone, or the master), each dynamic DNS entry's last update succeeded, its address is public, and its names resolve to it. Degraded, never failed | That resolvers elsewhere have the new address yet |
 | `crypto-policy` | The host's system-wide crypto policy offers a post-quantum (ML-KEM) key exchange to sshd, OpenSSL and GnuTLS (chrony's NTS), as its generated configuration under `/etc/crypto-policies/back-ends` says. Every policy Fedora ships does; the `NO-PQ` subpolicy, or a custom one, may not, and the check names what each library loses ([design.md](design.md#cryptography)). Read every 10 minutes. Degraded, never failed | The provider images' own policies, which the image's tests check |
 | `selinux` | SELinux is enforcing, and no denial by the coordinator's domain or on its types has been logged since the last acknowledgement. Degraded, never failed; it stays degraded, across reboots, until `sparewall health ack selinux`, or Acknowledge on the web UI's status page (which records who acknowledged). `sparewall_selinux_denials_total` on `/metrics` counts every denial, for alerting | Denials before sparewalld started, or of other domains on other types |
+| `verified-boot` | The node's disk is ready for an image that requires fs-verity ([Verified boot](#verified-boot)): the root filesystem holds it, every ostree object has it, and ostree turns it on for what it writes. Read every 15 seconds from what `sparewall-verity-ready` found at boot. Degraded, never failed: on XFS, or ext4 made without the `verity` feature, it says to rebuild the node; if the step couldn't finish, it says why. Ok, saying it's checking, while the step still runs (a first boot's pass takes minutes) | That the running image requires it |
 
 Any change to the firewall made outside Sparewall (`nft flush`, an extra
 rule, a changed policy) fails `nft` and `applied`, so the node reports
@@ -1666,6 +1692,26 @@ read](#a-generation-the-node-cannot-read)). Images from before 0.3.2 carry
 no version, so they are compared as before, by digest only, and
 `--check` says so.
 
+**Never onto a disk that can't boot it.** An image that requires
+[verified boot](#verified-boot) carries the label
+`org.sparewall.verified-boot=required`. A node whose disk isn't ready
+stops at boot on such an image, and doesn't roll back by itself.
+`sparewall upgrade` refuses it unless every node it would install the
+image on is ready: in a pair the master asks the standby, before either
+node is touched. The standby checks again before it stages. The
+refusal names each node that isn't ready, and why: a disk that needs
+[Moving to ext4](#moving-to-ext4), objects still without fs-verity, or
+a node that hasn't said (one before 0.13.0, or one whose readiness step
+hasn't finished). `--check` and the web UI don't offer the image on a
+node that isn't ready, and say why. No flag overrides this. Three
+things get around it, so avoid them on a node that isn't ready:
+
+- **Running bootc by hand.** `bootc upgrade` and `bootc switch` don't
+  check.
+- **Skipping 0.13.x.** A node on 0.12.x or earlier has no check, so
+  upgrade to 0.13.x first.
+- **A mirror that drops image labels.** It hides the label.
+
 On a standalone node this stages the image and reboots (one reboot of
 downtime). In a pair the master runs it, whichever node you start it on:
 
@@ -1820,6 +1866,64 @@ Every attempt, skipped, started, succeeded or failed, is logged with
 `sparewall_scheduled_upgrade_blocked`. `testing` with a window installs
 every passing build of main unattended, and validation warns about it. A
 standalone node accepts its one reboot of downtime inside the window.
+
+## Verified boot
+
+Verified boot (#327) will have a node refuse any file of its image that
+isn't what was built: fs-verity checks each file of the image as it is
+read. A later release's image will require it. 0.13.0 gets nodes ready
+for that, and its own image boots with or without it.
+
+A node is ready when its root filesystem can hold fs-verity and every
+object ostree keeps for the image has it. At every boot,
+`sparewall-verity-ready.service` checks:
+
+- **On ext4 with the `verity` feature** (every node installed from
+  0.13.0 or later media), it turns fs-verity on for each object that
+  lacks it, and tells ostree to turn it on for every object it writes
+  from then on. The first boot after the install, or after the upgrade
+  to 0.13.0, does the work: about half a minute in a VM. Later boots
+  only check. It waits while an upgrade writes to the repository, and
+  never holds up the boot.
+- **On XFS** (nodes installed from earlier media), or ext4 made without
+  the feature, nothing can hold fs-verity, and nothing is changed. The
+  node keeps working, but it can't run an image that requires it.
+
+The `verified-boot` health check says which. It's ok once the node is
+ready. It's degraded on a disk that can't be made ready, with a pointer
+to [Moving to ext4](#moving-to-ext4), and degraded with the reason
+if the step couldn't finish. While the step still runs, it's ok and
+says it's checking. The step tries again at the next boot, or now with
+`sudo systemctl start sparewall-verity-ready`. The check is advisory:
+it doesn't move the gateway addresses. Nor does it hold back an
+upgrade, except to an image that requires verified boot ([Never onto a
+disk that can't boot it](#upgrades)). `/var/lib/sparewall/verity.json`
+has the counts.
+
+### Moving to ext4
+
+To check a node's root filesystem, run `findmnt -no FSTYPE /sysroot`.
+No tool converts XFS to ext4 in place, so an XFS node moves by being
+installed again from 0.13.0 or later media, which install on ext4
+with the `verity` feature.
+
+- **A pair:** rebuild one node at a time beside its peer
+  ([pairing.md](pairing.md#rebuilding-one-node)). The peer keeps the
+  gateway addresses and hands the new node its configuration and
+  secrets, so no backup is needed. Once the first node is back in sync,
+  rebuild the other the same way.
+- **A standalone node:** back it up, install it again, and restore it
+  ([Backup and restore](#backup-and-restore)). Take a bundle with
+  `sparewall backup`, and keep it and the backup password somewhere
+  other than the node. Install from the new media with the same node
+  name, then run `sparewall restore` before applying anything. The node
+  is down for the reinstall.
+
+There's no hurry until the release that requires verified boot. An XFS
+node upgrades to and runs 0.13.x as before. From 0.13.0 on, `sparewall
+upgrade` refuses an image that requires verified boot on a node that
+isn't ready, so that release waits until the node is rebuilt. Don't
+move such a node to it with `bootc` by hand.
 
 ## SELinux
 

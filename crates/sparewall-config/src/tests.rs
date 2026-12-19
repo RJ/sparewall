@@ -2245,6 +2245,137 @@ fn ipv6_objects_and_suffixes() {
     assert_valid(&d);
 }
 
+/// An `objects.<name>.resolved` set: names to track, refused in the words
+/// that fit a set of addresses rather than a DNS filter's.
+#[test]
+fn resolved_objects() {
+    let obj = |o: serde_json::Value| edit(PAIR, json!({"objects": {"cdn": o}}));
+    // Naming a handful of a CDN's hosts is all it takes, and asks for
+    // nothing else: no warning, since the names fill it.
+    let d = obj(json!({
+        "type": "ipv4",
+        "resolved": {"names": ["i.example.org", "m.example.org"]},
+    }));
+    assert_valid(&d);
+    assert!(warnings(&d).is_empty(), "{:?}", warnings(&d));
+    assert_eq!(
+        crate::schema::revision(&serde_json::to_value(&d).unwrap()),
+        12,
+        "tracking names is a document of revision 12"
+    );
+    // An IPv6 object asks for AAAA records, and a refresh is a duration.
+    assert_valid(&obj(json!({
+        "type": "ipv6",
+        "resolved": {"names": ["i.example.org"], "refresh": "6h"},
+    })));
+    // A name is asked for as written, so a wildcard, which is how a DNS
+    // filter names a subtree, would fill the set with nothing. Said in the
+    // words of a set of addresses: nothing about a name is matched here.
+    let d = obj(json!({
+        "type": "ipv4",
+        "resolved": {"names": ["*.example.org"]},
+    }));
+    assert!(
+        has_error(&d, "objects.cdn.resolved.names[0]"),
+        "{:?}",
+        error_paths(&d)
+    );
+    assert!(
+        has_error(&d, "wildcards cannot enumerate hosts"),
+        "{:?}",
+        error_paths(&d)
+    );
+    for v in [json!(""), json!("not a name"), json!("cdn.example.org..")] {
+        let d = obj(json!({"type": "ipv4", "resolved": {"names": [v]}}));
+        assert!(
+            has_error(&d, "is not a host name"),
+            "{v:?}: {:?}",
+            error_paths(&d)
+        );
+    }
+    // An address needs no resolving: it is the set's own element, and
+    // saying so points at where it belongs.
+    let d = obj(json!({"type": "ipv4", "resolved": {"names": ["192.0.2.1"]}}));
+    assert!(
+        has_error(&d, "is an address, not a name"),
+        "{:?}",
+        error_paths(&d)
+    );
+    // Asked twice is answered twice, and an object with no names to ask
+    // for is an empty set with a rule pointed at it.
+    let d = obj(json!({
+        "type": "ipv4",
+        "resolved": {"names": ["i.example.org", "I.EXAMPLE.ORG."]},
+    }));
+    assert!(has_error(&d, "given twice"), "{:?}", error_paths(&d));
+    let d = obj(json!({"type": "ipv4", "resolved": {"names": []}}));
+    assert!(
+        has_error(&d, "objects.cdn.resolved.names: empty list"),
+        "{:?}",
+        error_paths(&d)
+    );
+    // A port object has no address to resolve to.
+    let d = obj(json!({
+        "type": "port",
+        "resolved": {"names": ["i.example.org"]},
+    }));
+    assert!(
+        has_error(&d, "a port object cannot be resolved"),
+        "{:?}",
+        error_paths(&d)
+    );
+    // One source of elements: the addresses are either written, filled
+    // from a network, or filled from names.
+    let d = obj(json!({
+        "type": "ipv4",
+        "elements": ["192.0.2.1"],
+        "resolved": {"names": ["i.example.org"]},
+    }));
+    assert!(
+        has_error(&d, "resolved cannot be combined with elements or suffixes"),
+        "{:?}",
+        error_paths(&d)
+    );
+    let d = obj(json!({
+        "type": "ipv4",
+        "dynamic": {"network": "wan"},
+        "resolved": {"names": ["i.example.org"]},
+    }));
+    assert!(
+        has_error(&d, "resolved cannot be combined with dynamic"),
+        "{:?}",
+        error_paths(&d)
+    );
+    // `refresh` is the whole lifecycle, so a short one would be a query
+    // storm rather than a fresher answer.
+    let d = obj(json!({
+        "type": "ipv4",
+        "resolved": {"names": ["i.example.org"], "refresh": "30s"},
+    }));
+    assert!(has_error(&d, "at least 5m"), "{:?}", error_paths(&d));
+    let d = obj(json!({
+        "type": "ipv4",
+        "resolved": {"names": ["i.example.org"], "refresh": "hourly"},
+    }));
+    assert!(
+        has_error(&d, "is not a duration such as 24h, 2h or 1d"),
+        "{:?}",
+        error_paths(&d)
+    );
+    // What the names fill is a match like any other: a rule's destination
+    // and a policy's both take it.
+    let d = edit(
+        PAIR,
+        json!({
+            "objects": {"cdn": {"type": "ipv4", "resolved": {"names": ["i.example.org"]}}},
+            "policy": {"users->wan": {"rules": {
+                "cdn": {"order": 900, "action": "accept", "dst": ["@cdn"]}
+            }}},
+        }),
+    );
+    assert_valid(&d);
+}
+
 /// A rule applies to the families its addresses and protocol allow (#211).
 #[test]
 fn a_rule_takes_the_families_of_its_addresses() {

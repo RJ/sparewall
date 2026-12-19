@@ -144,7 +144,7 @@ One versioned document describes a whole deployment, one node or a pair, and the
 | `ports` | Per node: port role → NIC (MAC or PCI path) or bond (members, mode, LACP options); MTU; offload overrides | Yes |
 | `networks` | Name → port role, VLAN, role (`wan`, `management`, `sync`, service), addresses, `vip`, `extra_vips`, `vrid`, MTU, WAN DHCP client | Addresses per node |
 | `zones` | Name → member networks; `self` is built in | No |
-| `objects` | Named address and port sets; dynamic sets filled by networkd | No |
+| `objects` | Named address and port sets; dynamic sets filled by networkd; sets filled with what a list of names resolves to | No |
 | `policy` | `"from->to"` → default action, NAT mode, `rules` (named, ordered) | No |
 | `forwards` | Named inbound port forwards (DNAT) | No |
 | `raw` | Named raw nft statements with a hook point and order | No |
@@ -563,7 +563,7 @@ The coordinator renders the nftables ruleset from the document: a zone-based pol
 
 - **Zones** are named groups of networks, plus a built-in `self` zone for traffic to and from the firewall.
 - **Policies** are per zone pair (`users->wan`): a default action (accept, drop, reject) and named, ordered rules (protocol, ports, source and destination objects, log, rate limit).
-- **Objects** are named address and port sets rendered as nft named sets, of type `ipv4`, `ipv6` or `port`. Sets that networkd fills via `NFTSet=` (the WAN address, for example) appear as dynamic objects, so rules never hold literal addresses that DHCP can change. An `ipv6` object can also name hosts by their suffix in a network's prefix (`suffixes`), so a rule follows a delegated prefix the ISP renumbers.
+- **Objects** are named address and port sets rendered as nft named sets, of type `ipv4`, `ipv6` or `port`. Sets that networkd fills via `NFTSet=` (the WAN address, for example) appear as dynamic objects, so rules never hold literal addresses that DHCP can change. An `ipv6` object can also name hosts by their suffix in a network's prefix (`suffixes`), so a rule follows a delegated prefix the ISP renumbers. An `ipv4` or `ipv6` object can instead follow [host names](operations.md#objects-that-follow-host-names) (`resolved`). Each node fills the set from its own A or AAAA lookups.
 - **Both families:** a policy applies to IPv4 and IPv6 alike. A rule applies to the families its addresses and protocol allow (see [IPv6](#ipv6)).
 - **NAT** attaches to zone pairs (masquerade or SNAT outbound); **forwards** define inbound DNAT. A forward's `hairpin` zones may also use it by its outside address (NAT reflection); clients on the server's own network are then source-NATed to the firewall's address there, so replies return through it.
 
@@ -1102,6 +1102,7 @@ The image ships a containers signature policy requiring the project's signature;
 - **Channels:** every passing build reaches `testing`; it is promoted to `stable` after the two-node test suite passes. Nodes follow one channel: `updates.channel`, else the channel tag they track, else `stable` (a node installed from release media tracks a build tag, which is no channel).
 - **Rebuilds:** between releases, the newest release is rebuilt from its tag on newer base images when they bring security advisories, and at least monthly, as `X.Y.Z+rN`; it passes every suite before its release's tag and `stable` move to it (#187, docs/releasing.md).
 - **Versions:** a release's image carries its version (`org.sparewall.version`); a build between releases is the next patch's prerelease (`0.3.2-dev.5+g<commit>`), so builds sort as semver says. A node offers only a newer version, or the same one rebuilt, and refuses an older one unless asked (`--allow-downgrade`).
+- **Verified boot:** an image that requires fs-verity is labelled `org.sparewall.verified-boot=required`. It is refused, with no override, unless every node it would be deployed on reports itself ready (#526's readiness, in the peer hello's `verified_boot`). The master asks the standby before either is touched, and the standby checks again before staging (#530). The node running the upgrade decides, so the check ships a release before any image needs it.
 - **Modes:** manual by default; optionally automatic within a maintenance window (`updates.mode: windowed`, `updates.window`, #84). The master (or a standalone node) tries each window once, only with health ok, nothing pending, the pair in sync and not held, and no unacknowledged failure of an earlier scheduled upgrade, then runs the same sequence as `sparewall upgrade`. A failure degrades the `upgrade` check and blocks scheduled upgrades until acknowledged.
 - **Checking:** each node checks its channel every few hours and logs, once, when an update appears or goes away (a fixed journal `MESSAGE_ID`, an event, a metric). An available update never affects health, so it never moves a pair's addresses. `updates.check: false` turns the check off.
 - Standalone nodes use the same command and accept one reboot of downtime.

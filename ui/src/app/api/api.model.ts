@@ -596,6 +596,9 @@ export interface Schemas {
     /** Static elements: addresses, prefixes or ranges for `ipv4` and
      * `ipv6`, ports or ranges for `port`. */
     "elements"?: Array<Schemas["Document.MatchItem"]>;
+    /** Fill this set from DNS instead of static elements or a network.
+     * IPv4 objects use A records, IPv6 objects use AAAA records. */
+    "resolved"?: Schemas["Document.Resolved"] | null;
     /** `ipv6`: hosts in a network's IPv6 prefix, by the network and their
      * suffix, the address's last 64 bits (`users: ["::20"]`). They follow
      * the prefix, so a rule for a host survives the ISP renumbering a
@@ -690,6 +693,14 @@ export interface Schemas {
     /** Hostname to hand out (and publish in local DNS). */
     "hostname"?: string | null;
     "mac": string;
+  };
+  /** Host names resolved periodically by each node. */
+  "Document.Resolved": {
+    /** Exact host names, such as `cdn.example.org`. Wildcards are not supported. */
+    "names": Array<string>;
+    /** How often to look up the names (default `1h`, minimum `5m`).
+     * Addresses do not expire between refreshes. */
+    "refresh"?: string | null;
   };
   /** restic's keep rules (`restic forget --keep-*`): a snapshot is kept if
    * any rule keeps it. */

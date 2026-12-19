@@ -64,6 +64,12 @@ pub const DEFAULT_CHANNEL: &str = "stable";
 /// `org.opencontainers.image.version`, which is the base image's Fedora
 /// version (`45.20261030.0`) in every image, older ones included.
 pub const VERSION_LABEL: &str = "org.sparewall.version";
+/// The label of an image that requires fs-verity (`[composefs] enabled =
+/// verity`, #327), with the value [`VERITY_REQUIRED`]. Such an image
+/// stops in the initramfs, with no rollback, on a node whose disk isn't
+/// ready (#328), so it is deployed only on nodes that are (#530).
+pub const VERITY_LABEL: &str = "org.sparewall.verified-boot";
+pub const VERITY_REQUIRED: &str = "required";
 
 /// Run a host operation outside this service's sandbox (#279).
 pub fn host_run(op: &HostOp) -> Result<String, String> {
@@ -139,6 +145,8 @@ pub fn compare_versions(running: &str, target: Option<&str>) -> Compared {
 pub struct Remote {
     pub digest: Option<String>,
     pub version: Option<String>,
+    /// It carries [`VERITY_LABEL`]`=`[`VERITY_REQUIRED`].
+    pub requires_verity: bool,
 }
 
 /// How long `skopeo inspect` may take: it reads a manifest and a config,
@@ -156,6 +164,7 @@ pub fn inspect(image: &str) -> Result<Remote, String> {
     Ok(Remote {
         digest: text(&v["Digest"]),
         version: text(&v["Labels"][VERSION_LABEL]),
+        requires_verity: v["Labels"][VERITY_LABEL].as_str() == Some(VERITY_REQUIRED),
     })
 }
 
@@ -236,15 +245,99 @@ pub fn older_refusal(
     })
 }
 
-async fn refuse_older(target: &str, allow_downgrade: bool) -> Result<(), String> {
-    if allow_downgrade {
-        return Ok(());
+/// Why `node`, whose readiness step found `state` (`None`: it hasn't
+/// said), mustn't deploy an image that requires fs-verity; `None` when
+/// it may.
+pub fn unready(node: &str, state: Option<&str>) -> Option<String> {
+    let docs = crate::verity::DOCS;
+    match state {
+        Some("ready") => None,
+        Some("unsupported") => Some(format!(
+            "{node}'s disk can't hold fs-verity (XFS, or ext4 made without the verity feature): \
+             rebuild it from 0.13.0 or later media first: {docs}"
+        )),
+        Some("incomplete") => Some(format!(
+            "{node} has ostree objects without fs-verity yet: see its verified-boot health check, \
+             and run systemctl restart sparewall-verity-ready there"
+        )),
+        Some(other) => Some(format!("{node}'s readiness is {other:?}, not ready")),
+        None => Some(format!(
+            "{node} hasn't said that it's ready: it runs a release before 0.13.0, or its \
+             sparewall-verity-ready.service hasn't finished; upgrade it to 0.13.x and wait for \
+             its verified-boot health check to be ok"
+        )),
     }
+}
+
+/// Refuse an image that requires fs-verity unless every node it would be
+/// deployed on is ready (#530). `nodes`: each node's name and readiness.
+/// No flag overrides it: past it is a node that doesn't boot.
+pub fn verity_refusal(
+    target: &str,
+    remote: &Result<Remote, String>,
+    nodes: &[(&str, Option<&str>)],
+) -> Option<String> {
+    let r = remote.as_ref().ok()?;
+    if !r.requires_verity {
+        return None;
+    }
+    let why: Vec<String> = nodes.iter().filter_map(|(n, s)| unready(n, *s)).collect();
+    (!why.is_empty()).then(|| {
+        format!(
+            "{target} requires fs-verity on every ostree object (verified boot), and a node \
+             without it stops at boot with no rollback: {}",
+            why.join("; ")
+        )
+    })
+}
+
+/// The checks of the target before anything is touched: never backwards
+/// unless asked, and never an image that requires fs-verity on a node
+/// that isn't ready. `peer`: the other node the run deploys to, asked
+/// for its readiness only when the target needs it. A target that can't
+/// be read goes ahead, as before (a mirror that drops labels; staging
+/// fails on an unreachable registry anyway).
+async fn check_target(
+    target: &str,
+    allow_downgrade: bool,
+    node: &str,
+    peer: Option<(&str, Link)>,
+) -> Result<(), String> {
     let t = target.to_string();
     let remote = tokio::task::spawn_blocking(move || inspect(&t))
         .await
         .map_err(|e| e.to_string())?;
-    match older_refusal(sparewall_core::VERSION, target, &remote, allow_downgrade) {
+    if let Some(why) = older_refusal(sparewall_core::VERSION, target, &remote, allow_downgrade) {
+        return Err(why);
+    }
+    if !remote.as_ref().is_ok_and(|r| r.requires_verity) {
+        return Ok(());
+    }
+    let own = tokio::task::spawn_blocking(crate::verity::local)
+        .await
+        .map_err(|e| e.to_string())?
+        .map(|s| crate::verity::name(s.state));
+    let mut nodes = vec![(node.to_string(), own.map(str::to_string))];
+    if let Some((name, link)) = peer {
+        let theirs = LinkPeer {
+            link,
+            node: node.to_string(),
+        }
+        .hello()
+        .await
+        .map_err(|e| {
+            format!(
+                "{target} requires verified boot, and {name} can't be asked whether it's ready: {e}"
+            )
+        })?
+        .verified_boot;
+        nodes.push((name.to_string(), theirs));
+    }
+    let nodes: Vec<(&str, Option<&str>)> = nodes
+        .iter()
+        .map(|(n, s)| (n.as_str(), s.as_deref()))
+        .collect();
+    match verity_refusal(target, &remote, &nodes) {
         Some(why) => Err(why),
         None => Ok(()),
     }
@@ -454,7 +547,7 @@ pub async fn plan(
         tracked.as_deref(),
     );
     let Some((own, peer_addr, peer)) = doc.as_ref().and_then(|d| tunnel_addrs(d, &node)) else {
-        refuse_older(&target, allow_downgrade).await?;
+        check_target(&target, allow_downgrade, &node, None).await?;
         return Ok(Planned::Run {
             target: target.clone(),
             peer: None,
@@ -473,7 +566,7 @@ pub async fn plan(
     // sync state doesn't matter (review of #458). This node is upgraded
     // on its own; the peer is upgraded by running it there.
     if doc.as_ref().is_some_and(|d| d.cluster.hold) {
-        refuse_older(&target, allow_downgrade).await?;
+        check_target(&target, allow_downgrade, &node, None).await?;
         return Ok(Planned::Run {
             target: target.clone(),
             peer: None,
@@ -502,8 +595,9 @@ pub async fn plan(
         }
     }
     // Only where this node runs it: a backup forwards to the master above,
-    // which compares with its own version (they may differ mid-upgrade).
-    refuse_older(&target, allow_downgrade).await?;
+    // which compares with its own version (they may differ mid-upgrade),
+    // and asks the backup whether it's ready, before either is touched.
+    check_target(&target, allow_downgrade, &node, Some((&peer, link))).await?;
     Ok(Planned::Run {
         target: target.clone(),
         peer: Some(link),
@@ -1041,6 +1135,7 @@ mod tests {
             Ok(Remote {
                 digest: Some("sha256:x".into()),
                 version: Some(v.into()),
+                ..Remote::default()
             })
         };
         let e = older_refusal("0.3.2", "r:stable", &at("0.3.1"), false).unwrap();
@@ -1066,11 +1161,74 @@ mod tests {
     }
 
     #[test]
+    fn an_image_requiring_verity_waits_for_every_node_to_be_ready() {
+        let image = |verity: bool| -> Result<Remote, String> {
+            Ok(Remote {
+                digest: Some("sha256:x".into()),
+                version: Some("0.14.0".into()),
+                requires_verity: verity,
+            })
+        };
+        // Today's images: nothing changes, ready or not.
+        assert_eq!(
+            verity_refusal("r:stable", &image(false), &[("fw1", None)]),
+            None
+        );
+        assert_eq!(
+            verity_refusal("r:stable", &image(true), &[("fw1", Some("ready"))]),
+            None
+        );
+        for (state, says) in [
+            (None, "hasn't said that it's ready"),
+            (Some("unsupported"), "rebuild it from 0.13.0"),
+            (
+                Some("incomplete"),
+                "systemctl restart sparewall-verity-ready",
+            ),
+        ] {
+            let e = verity_refusal("r:stable", &image(true), &[("fw1", state)]).unwrap();
+            assert!(e.starts_with("r:stable requires fs-verity"), "{e}");
+            assert!(e.contains(says), "{state:?}: {e}");
+            assert!(e.contains("fw1"), "{e}");
+        }
+        assert!(
+            verity_refusal("r:stable", &image(true), &[("fw1", Some("unsupported"))])
+                .unwrap()
+                .contains("#moving-to-ext4")
+        );
+        // A pair: one unready node refuses it, and only that one is named.
+        let e = verity_refusal(
+            "r:stable",
+            &image(true),
+            &[("fw1", Some("ready")), ("fw2", Some("unsupported"))],
+        )
+        .unwrap();
+        assert!(e.contains("fw2's disk"), "{e}");
+        assert!(!e.contains("fw1"), "{e}");
+        let both = verity_refusal(
+            "r:stable",
+            &image(true),
+            &[("fw1", Some("incomplete")), ("fw2", None)],
+        )
+        .unwrap();
+        assert!(
+            both.contains("fw1 has") && both.contains("fw2 hasn't"),
+            "{both}"
+        );
+        // A target that can't be read goes ahead, as for versions.
+        assert_eq!(
+            verity_refusal("r:x", &Err("no route".into()), &[("fw1", None)]),
+            None
+        );
+    }
+
+    #[test]
     fn an_offer_compares_versions_then_digests() {
         let remote = |v: Option<&str>, d: &str| -> Result<Remote, String> {
             Ok(Remote {
                 digest: Some(d.into()),
                 version: v.map(String::from),
+                ..Remote::default()
             })
         };
         let newer = offer(
@@ -1289,6 +1447,7 @@ mod tests {
             schema: None,
             delegated: vec![],
             version: None,
+            verified_boot: None,
         }
     }
 
